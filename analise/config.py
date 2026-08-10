@@ -35,6 +35,17 @@ CAMINHO_SAIDA_FINAL = PASTA_SAIDA / "arquivo_final_n8n.xlsx"
 CAMINHO_ESTADO_ANALISE = PASTA_SAIDA / "_estado_analise.json"
 
 # ============================================================
+# APRESENTAÇÃO (PPTX por comprador/canal, anexada ao e-mail pelo n8n)
+# ============================================================
+# Template oficial é ativo de código/marca (fica dentro do repo, versionado),
+# diferente dos dados em DADOS_DIR que são sincronizados/gerados em runtime.
+CAMINHO_TEMPLATE_PPTX = BASE_DIR / "template_oficial.pptx"
+PASTA_APRESENTACOES = PASTA_SAIDA / "apresentacoes"
+PASTA_APRESENTACOES.mkdir(parents=True, exist_ok=True)
+
+GRUPO_NOME = "Rede Top"
+
+# ============================================================
 # MAPEAMENTO DE E-MAIL (compradores e gerentes)
 # ============================================================
 EMAIL_COMPRADORES = {

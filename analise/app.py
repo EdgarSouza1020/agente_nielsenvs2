@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, FileResponse
 
+import apresentacao
 import config
 import estado
 import tratamento
@@ -110,4 +111,24 @@ def baixar_arquivo():
         config.CAMINHO_SAIDA_FINAL,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename="arquivo_final_n8n.xlsx",
+    )
+
+
+@app.get("/apresentacao")
+def baixar_apresentacao(comprador: str, canal: str):
+    """
+    Devolve o PPTX de UM comprador/canal (é isso que o n8n baixa pra
+    anexar no e-mail). O nome do arquivo já vem pronto na coluna "PPTX"
+    do Excel de /arquivo - comprador/canal só precisam bater com o que
+    gerou aquele nome (mesma normalização em apresentacao.slug).
+    """
+    caminho = config.PASTA_APRESENTACOES / f"{apresentacao.slug(comprador)}_{apresentacao.slug(canal)}.pptx"
+    if not caminho.exists():
+        return JSONResponse(status_code=404, content={
+            "erro": f"nenhuma apresentação encontrada para comprador={comprador!r} canal={canal!r}",
+        })
+    return FileResponse(
+        caminho,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        filename=caminho.name,
     )

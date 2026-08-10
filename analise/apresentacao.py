@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Gerador de apresentação de Oportunidades por comprador, construído em cima
+do TEMPLATE OFICIAL da empresa (config.CAMINHO_TEMPLATE_PPTX).
+
+Porte de um gerador já usado em outro projeto: a lógica de desenho e de
+reaproveitamento do template (duplicação do slide-molde via XML) é a mesma,
+só a camada de dados muda — aqui os dados já chegam prontos do pipeline
+(main_analise.py), em vez de serem lidos de uma planilha solta.
+
+Como o template é usado:
+    Slide 1 — capa fixa do template. Só o Título e o Subtítulo são
+              preenchidos; nada mais é adicionado.
+    Slide 2 — mantido exatamente como está no template. Nunca é alterado.
+    Slide 3 — é o "molde" de conteúdo. O primeiro bloco de conteúdo é
+              escrito nele; para cada bloco adicional, o slide 3 é
+              duplicado (preservando 100% da formatação original) e
+              inserido antes do slide de encerramento.
+    Último slide — o "Obrigado" do template. Mantido como está, sempre
+              no final, não importa quantos slides de conteúdo existam.
+"""
+
+import os
+import re
+import shutil
+import tempfile
+import unicodedata
+import zipfile
+
+from pptx import Presentation
+from pptx.util import Inches, Pt
+from pptx.dml.color import RGBColor
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE, XL_TICK_MARK
+
+import config
+
+# ============================================================================
+# 1. IDENTIDADE VISUAL — extraída do template_oficial.pptx (não inventada)
+# ============================================================================
+
+AZUL_MARCA = RGBColor(0x00, 0x82, 0xC8)     # faixa de título do slide 3
+DOURADO_MARCA = RGBColor(0xF9, 0xB0, 0x00)  # do logo — usado para oportunidade (R$)
+VERMELHO_MARCA = RGBColor(0xD5, 0x16, 0x1D)  # do logo — usado para queda
+VERDE = RGBColor(0x1E, 0x7A, 0x4C)          # crescimento (convenção financeira)
+CARD = RGBColor(0xF3, 0xF7, 0xFB)
+BORDER = RGBColor(0xDC, 0xE6, 0xF0)
+TEXT = RGBColor(0x20, 0x2A, 0x36)
+MUTED = RGBColor(0x62, 0x72, 0x84)
+WHITE = RGBColor(0xFF, 0xFF, 0xFF)
+
+FONT_H = "Open Sans"   # mesma fonte de título usada no template
+FONT_B = "Calibri"     # mesma fonte de corpo usada no template
+
+# Retângulo branco do slide 3 (a "moldura" de conteúdo) — extraído do arquivo
+RET_X, RET_Y, RET_W, RET_H = 0.17, 1.11, 12.98, 6.26
+
+# Área útil DENTRO do retângulo, com respiro nas bordas
+CONT_X0 = 0.5
+CONT_Y0 = 1.55
+CONT_X1 = RET_X + RET_W - 0.35
+CONT_Y1 = RET_Y + RET_H - 0.3
+CONT_LARG = CONT_X1 - CONT_X0
+CONT_ALT = CONT_Y1 - CONT_Y0
+
+MAX_LINHAS_RANKING = 12
+
+# Tabelas de "Oportunidades"/"Destaques Positivos" mostram TODAS as
+# categorias do comprador (não só o Top 10 que vai pro e-mail). A fonte/
+# altura de linha encolhe dinamicamente até um piso legível; só pagina em
+# mais de um slide se nem no piso a lista inteira couber (válvula de
+# segurança para os compradores com dezenas de categorias).
+ALT_LINHA_MAX = 0.42
+ALT_LINHA_MIN = 0.19
+MAX_LINHAS_TABELA_SECAO = int((CONT_ALT - 0.1) // ALT_LINHA_MIN)
+
+
+def _tam_para_altura(alt_linha):
+    if alt_linha >= 0.38:
+        return 10.5
+    if alt_linha >= 0.30:
+        return 10
+    if alt_linha >= 0.24:
+        return 9
+    if alt_linha >= ALT_LINHA_MIN:
+        return 8
+    return 7.5
+
+
+def _paginar(lista, tamanho):
+    return [lista[i:i + tamanho] for i in range(0, len(lista), tamanho)] or [[]]
+
+
+# ============================================================================
+# 2. HELPERS DE FORMATAÇÃO E DESENHO
+# ============================================================================
+
+
+def brl(v):
+    s = f"{v:,.2f}"
+    return "R$ " + s.replace(",", "@").replace(".", ",").replace("@", ".")
+
+
+def num(v, casas=1, sinal=False):
+    fmt = f"{{:+.{casas}f}}" if sinal else f"{{:.{casas}f}}"
+    return fmt.format(v).replace(".", ",")
+
+
+def pct(v):
+    return num(v, sinal=True) + "%"
+
+
+def cor_var(v):
+    return VERDE if v >= 0 else VERMELHO_MARCA
+
+
+def slug(texto):
+    """Normaliza um nome (comprador, canal) pra um pedaço de nome de
+    arquivo seguro: sem acento, minúsculo, espaços viram underscore."""
+    texto = unicodedata.normalize("NFKD", str(texto))
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    texto = re.sub(r"[^a-zA-Z0-9]+", "_", texto).strip("_")
+    return texto.lower()
+
+
+def definir_texto(shape, novo_texto):
+    """Troca o texto de um shape preservando a formatação original do
+    primeiro run (fonte, tamanho, cor, negrito) — nunca usa
+    text_frame.text = ..., que apagaria a formatação do template.
+    """
+    p = shape.text_frame.paragraphs[0]
+    if p.runs:
+        p.runs[0].text = novo_texto
+        for r in p.runs[1:]:
+            r.text = ""
+    else:
+        p.add_run().text = novo_texto
+
+
+def por_nome(slide, nome):
+    for sh in slide.shapes:
+        if sh.name == nome:
+            return sh
+    raise KeyError(f"Shape '{nome}' não encontrado neste slide do template.")
+
+
+def retangulo(slide, x, y, cx, cy, cor, raio=None, borda=None):
+    forma = MSO_SHAPE.ROUNDED_RECTANGLE if raio is not None else MSO_SHAPE.RECTANGLE
+    sh = slide.shapes.add_shape(forma, Inches(x), Inches(y), Inches(cx), Inches(cy))
+    sh.fill.solid()
+    sh.fill.fore_color.rgb = cor
+    if borda is not None:
+        sh.line.color.rgb = borda
+        sh.line.width = Pt(1)
+    else:
+        sh.line.fill.background()
+    if raio is not None:
+        sh.adjustments[0] = raio
+    sh.shadow.inherit = False
+    sh.text_frame.text = ""
+    return sh
+
+
+def texto(slide, x, y, cx, cy, conteudo, tam=14, cor=TEXT, negrito=False,
+          fonte=FONT_B, alinha=PP_ALIGN.LEFT, italico=False, espaco=1.0,
+          ancora=MSO_ANCHOR.TOP):
+    caixa = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(cx), Inches(cy))
+    tf = caixa.text_frame
+    tf.word_wrap = True
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = ancora
+    linhas = conteudo if isinstance(conteudo, list) else [conteudo]
+    for i, linha in enumerate(linhas):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = alinha
+        p.line_spacing = espaco
+        r = p.add_run()
+        r.text = linha
+        r.font.size = Pt(tam)
+        r.font.bold = negrito
+        r.font.italic = italico
+        r.font.name = fonte
+        r.font.color.rgb = cor
+    return caixa
+
+
+def estilizar_celula(cel, txt, tam=11, cor=TEXT, negrito=False, fundo=None,
+                     alinha=PP_ALIGN.LEFT):
+    cel.margin_left = Inches(0.12)
+    cel.margin_right = Inches(0.12)
+    cel.margin_top = Inches(0.04)
+    cel.margin_bottom = Inches(0.04)
+    cel.vertical_anchor = MSO_ANCHOR.MIDDLE
+    if fundo is not None:
+        cel.fill.solid()
+        cel.fill.fore_color.rgb = fundo
+    else:
+        cel.fill.background()
+    tf = cel.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    p.alignment = alinha
+    r = p.add_run()
+    r.text = txt
+    r.font.size = Pt(tam)
+    r.font.bold = negrito
+    r.font.name = FONT_B
+    r.font.color.rgb = cor
+
+
+def estilizar_grafico(chart, cor_serie, formato="#,##0", tam_rotulo=10):
+    chart.has_title = False
+    chart.has_legend = False
+    plot = chart.plots[0]
+    plot.gap_width = 55
+    plot.has_data_labels = True
+    dl = plot.data_labels
+    dl.number_format = formato
+    dl.number_format_is_linked = False
+    dl.font.size = Pt(tam_rotulo)
+    dl.font.bold = True
+    dl.font.name = FONT_B
+    dl.font.color.rgb = TEXT
+    serie = chart.series[0]
+    serie.format.fill.solid()
+    serie.format.fill.fore_color.rgb = cor_serie
+    for eixo in (chart.category_axis, chart.value_axis):
+        eixo.tick_labels.font.size = Pt(10)
+        eixo.tick_labels.font.name = FONT_B
+        eixo.tick_labels.font.color.rgb = MUTED
+        eixo.major_tick_mark = XL_TICK_MARK.NONE
+        eixo.minor_tick_mark = XL_TICK_MARK.NONE
+    chart.value_axis.has_major_gridlines = False
+    chart.value_axis.visible = False
+    chart.category_axis.format.line.color.rgb = BORDER
+
+
+# ============================================================================
+# 3. MONTAGEM DO ESQUELETO (duplica o slide 3 quantas vezes for preciso)
+# ============================================================================
+
+
+def _contar_slides_necessarios(dados):
+    """Quantos slides de conteúdo o relatório vai precisar, na ordem em
+    que serão preenchidos."""
+    paginas_oportunidades = len(_paginar(dados["categorias"], MAX_LINHAS_TABELA_SECAO))
+    paginas_positivos = len(_paginar(dados["positivos"], MAX_LINHAS_TABELA_SECAO))
+    tem_prioridade = 1 if dados["categorias"] else 0
+    # resumo(1) + oportunidades(N) + prioridade(0 ou 1) + positivos(N) + marcas(1) + ações(1)
+    return 1 + paginas_oportunidades + tem_prioridade + paginas_positivos + 1 + 1
+
+
+def _prox_indice_arquivo(pasta_slides):
+    """Próximo número de slideN.xml livre (olhando os arquivos que já existem)."""
+    nums = []
+    for f in os.listdir(pasta_slides):
+        m = re.match(r"slide(\d+)\.xml$", f)
+        if m:
+            nums.append(int(m.group(1)))
+    return max(nums) + 1 if nums else 1
+
+
+def _prox_rid(rels_xml):
+    ids = [int(m) for m in re.findall(r'Id="rId(\d+)"', rels_xml)]
+    return max(ids) + 1 if ids else 1
+
+
+def _prox_sldid(presentation_xml):
+    ids = [int(m) for m in re.findall(r'<p:sldId id="(\d+)"', presentation_xml)]
+    return (max(ids) + 1) if ids else 256
+
+
+def _rid_do_slide(unpacked, numero):
+    """Acha o r:id (dentro de presentation.xml.rels) que aponta pro slideN.xml."""
+    prels_path = os.path.join(unpacked, "ppt", "_rels", "presentation.xml.rels")
+    with open(prels_path, encoding="utf-8") as f:
+        prels = f.read()
+    m = re.search(rf'Id="(rId\d+)"[^>]*Target="slides/slide{numero}\.xml"', prels)
+    if not m:
+        raise RuntimeError(f"Não encontrei slide{numero}.xml nas relações da apresentação.")
+    return m.group(1)
+
+
+def _duplicar_slide(unpacked, origem_num, apos_rid):
+    """Duplica ppt/slides/slide{origem_num}.xml preservando 100% a
+    formatação (cópia binária do XML) e registra tudo que o pacote OOXML
+    exige: content type, relacionamento e posição na lista de slides —
+    logo depois do slide cujo r:id é `apos_rid`.
+
+    Devolve o r:id do slide recém-criado, para encadear a duplicação
+    seguinte (inserir sempre depois do último criado).
+    """
+    slides_dir = os.path.join(unpacked, "ppt", "slides")
+    novo_num = _prox_indice_arquivo(slides_dir)
+
+    origem_xml = os.path.join(slides_dir, f"slide{origem_num}.xml")
+    destino_xml = os.path.join(slides_dir, f"slide{novo_num}.xml")
+    shutil.copyfile(origem_xml, destino_xml)
+
+    origem_rels = os.path.join(slides_dir, "_rels", f"slide{origem_num}.xml.rels")
+    destino_rels = os.path.join(slides_dir, "_rels", f"slide{novo_num}.xml.rels")
+    if os.path.exists(origem_rels):
+        shutil.copyfile(origem_rels, destino_rels)
+
+    # [Content_Types].xml — registra o novo slide como parte válida do pacote
+    ct_path = os.path.join(unpacked, "[Content_Types].xml")
+    with open(ct_path, encoding="utf-8") as f:
+        ct = f.read()
+    override = (f'<Override PartName="/ppt/slides/slide{novo_num}.xml" '
+               'ContentType="application/vnd.openxmlformats-officedocument.'
+               'presentationml.slide+xml"/>')
+    ct = ct.replace("</Types>", override + "</Types>")
+    with open(ct_path, "w", encoding="utf-8") as f:
+        f.write(ct)
+
+    # ppt/_rels/presentation.xml.rels — cria o relacionamento pro novo slide
+    prels_path = os.path.join(unpacked, "ppt", "_rels", "presentation.xml.rels")
+    with open(prels_path, encoding="utf-8") as f:
+        prels = f.read()
+    novo_rid = f"rId{_prox_rid(prels)}"
+    rel = (f'<Relationship Id="{novo_rid}" Type="http://schemas.openxmlformats.org/'
+           f'officeDocument/2006/relationships/slide" Target="slides/slide{novo_num}.xml"/>')
+    prels = prels.replace("</Relationships>", rel + "</Relationships>")
+    with open(prels_path, "w", encoding="utf-8") as f:
+        f.write(prels)
+
+    # ppt/presentation.xml — insere na <p:sldIdLst>, logo após apos_rid
+    pres_path = os.path.join(unpacked, "ppt", "presentation.xml")
+    with open(pres_path, encoding="utf-8") as f:
+        pres = f.read()
+    novo_sldid = _prox_sldid(pres)
+    novo_elem = f'<p:sldId id="{novo_sldid}" r:id="{novo_rid}"/>'
+    marcador = f'r:id="{apos_rid}"/>'
+    idx = pres.find(marcador)
+    if idx == -1:
+        raise RuntimeError(
+            f"Não encontrei o slide de referência ({apos_rid}) em presentation.xml"
+        )
+    pos_insercao = idx + len(marcador)
+    pres = pres[:pos_insercao] + novo_elem + pres[pos_insercao:]
+    with open(pres_path, "w", encoding="utf-8") as f:
+        f.write(pres)
+
+    return novo_rid
+
+
+def _montar_esqueleto(template_path, n_conteudo, saida_path):
+    """Copia o template e duplica o slide 3 (n_conteudo - 1) vezes, sempre
+    inserindo antes do slide de encerramento — preservando a formatação
+    original do slide 3 em cada cópia."""
+    with tempfile.TemporaryDirectory() as tmp:
+        unpacked = os.path.join(tmp, "unpacked")
+        with zipfile.ZipFile(template_path) as z:
+            z.extractall(unpacked)
+
+        apos_rid = _rid_do_slide(unpacked, 3)
+        for _ in range(n_conteudo - 1):
+            apos_rid = _duplicar_slide(unpacked, origem_num=3, apos_rid=apos_rid)
+
+        if os.path.exists(saida_path):
+            os.remove(saida_path)
+        with zipfile.ZipFile(saida_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for raiz, _, arquivos in os.walk(unpacked):
+                for nome in arquivos:
+                    caminho_abs = os.path.join(raiz, nome)
+                    caminho_rel = os.path.relpath(caminho_abs, unpacked)
+                    zout.write(caminho_abs, caminho_rel)
+
+
+# ============================================================================
+# 4. SLIDES DE CONTEÚDO (cada função desenha DENTRO de um slide já existente)
+# ============================================================================
+
+
+def preencher_capa(slide, dados):
+    definir_texto(por_nome(slide, "CaixaDeTexto 2"), "Oportunidades")
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"),
+                 f"Preparado para {dados['cliente']}")
+
+
+def preencher_resumo(slide, dados):
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"), "Resumo Executivo")
+
+    gap = dados["var_grupo_total"] - dados["var_mercado_total"]
+    kpis = [
+        (pct(dados["var_grupo_total"]), dados["grupo"], VERDE if dados["var_grupo_total"] >= 0 else VERMELHO_MARCA),
+        (pct(dados["var_mercado_total"]), "Mercado", AZUL_MARCA),
+        (f"{num(gap, sinal=True)} p.p.", "Gap vs. Benchmark", VERMELHO_MARCA if gap < 0 else VERDE),
+        (brl(dados["oportunidade_total"]), "Oportunidade Total", DOURADO_MARCA),
+    ]
+    larg = (CONT_LARG - 0.3 * 3) / 4
+    x = CONT_X0
+    for valor, rot, cor in kpis:
+        retangulo(slide, x, CONT_Y0, larg, 1.35, CARD, raio=0.08, borda=BORDER)
+        tam = 20 if valor.startswith("R$") else 25
+        texto(slide, x + 0.22, CONT_Y0 + 0.2, larg - 0.44, 0.5, valor, tam=tam,
+              cor=cor, negrito=True, fonte=FONT_H)
+        texto(slide, x + 0.22, CONT_Y0 + 0.85, larg - 0.44, 0.4, rot, tam=10.5,
+              cor=TEXT, negrito=True)
+        x += larg + 0.3
+
+    y2 = CONT_Y0 + 1.35 + 0.4
+    texto(slide, CONT_X0, y2, CONT_LARG, 0.3, "DIAGNÓSTICO", tam=11,
+          cor=DOURADO_MARCA, negrito=True)
+    texto(slide, CONT_X0, y2 + 0.4, CONT_LARG, 1.6,
+          [f"A {dados['grupo']} teve variação de {num(dados['var_grupo_total'], sinal=True)}% "
+           f"enquanto o mercado variou {num(dados['var_mercado_total'], sinal=True)}% "
+           "nas mesmas categorias.",
+           "",
+           f"As {len(dados['categorias'])} categorias analisadas somam "
+           f"{brl(dados['oportunidade_total'])} em oportunidade consolidada."],
+          tam=13, cor=TEXT, espaco=1.25)
+
+
+def preencher_tabela_secao(slide, titulo_base, categorias_pagina, parte, total_partes):
+    """
+    Tabela cheia (Categoria/Grupo/Mercado/Oportunidade) para UMA página de
+    uma seção (Oportunidades ou Destaques Positivos). Usada tanto pro caso
+    comum (lista inteira cabe numa página só, fonte ajustada dinamicamente)
+    quanto pro caso extremo (lista grande, paginada pelo chamador).
+    """
+    titulo = titulo_base
+    if total_partes > 1:
+        titulo += f" ({parte} de {total_partes})"
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"), titulo)
+
+    if not categorias_pagina:
+        texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.4,
+              "Nenhuma categoria nesta seção.", tam=12, cor=MUTED, italico=True)
+        return
+
+    linhas = len(categorias_pagina) + 1
+    alt_linha = max(ALT_LINHA_MIN, min(ALT_LINHA_MAX, (CONT_ALT - 0.1) / linhas))
+    tam = _tam_para_altura(alt_linha)
+
+    tab = slide.shapes.add_table(linhas, 4, Inches(CONT_X0), Inches(CONT_Y0),
+                                 Inches(CONT_LARG), Inches(alt_linha * linhas)).table
+    for col, fr in zip(tab.columns, (0.42, 0.18, 0.19, 0.21)):
+        col.width = Inches(CONT_LARG * fr)
+    for j, h in enumerate(["Categoria", "Grupo", "Mercado", "Oportunidade"]):
+        estilizar_celula(tab.cell(0, j), h, tam=min(tam + 0.5, 10.5), cor=WHITE,
+                         negrito=True, fundo=AZUL_MARCA,
+                         alinha=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.RIGHT)
+    for i, c in enumerate(categorias_pagina, start=1):
+        tab.rows[i].height = Inches(alt_linha)
+        zebra = WHITE if i % 2 else CARD
+        estilizar_celula(tab.cell(i, 0), c["nome"], tam=tam, fundo=zebra)
+        estilizar_celula(tab.cell(i, 1), pct(c["var_grupo"]), tam=tam,
+                         cor=cor_var(c["var_grupo"]), negrito=True, fundo=zebra,
+                         alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 2), pct(c["var_mercado"]), tam=tam,
+                         cor=cor_var(c["var_mercado"]), fundo=zebra,
+                         alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 3), brl(c["oportunidade"]), tam=tam,
+                         negrito=True, fundo=zebra, alinha=PP_ALIGN.RIGHT)
+
+
+def preencher_prioridade(slide, dados):
+    c = dados["categorias"][0]
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"), c["nome"])
+
+    larg_p = CONT_LARG * 0.30
+    retangulo(slide, CONT_X0, CONT_Y0, larg_p, CONT_ALT, AZUL_MARCA, raio=0.05)
+    texto(slide, CONT_X0 + 0.3, CONT_Y0 + 0.3, larg_p - 0.6, 0.3,
+          "OPORTUNIDADE PRIORITÁRIA", tam=10.5, cor=DOURADO_MARCA, negrito=True)
+    texto(slide, CONT_X0 + 0.3, CONT_Y0 + 0.7, larg_p - 0.6, 0.7,
+          brl(c["oportunidade"]), tam=27, cor=WHITE, negrito=True, fonte=FONT_H)
+    share = c["oportunidade"] / dados["oportunidade_total"] * 100
+    texto(slide, CONT_X0 + 0.3, CONT_Y0 + 1.4, larg_p - 0.6, 0.5,
+          f"{share:.0f}% de toda a oportunidade mapeada", tam=10.5,
+          cor=RGBColor(0xD8, 0xE9, 0xF6), espaco=1.2)
+    for i, (rot, val) in enumerate([(dados["grupo"], c["var_grupo"]),
+                                    ("Mercado", c["var_mercado"])]):
+        y = CONT_Y0 + 2.3 + i * 0.9
+        texto(slide, CONT_X0 + 0.3, y, larg_p - 0.6, 0.3, rot, tam=10.5,
+              cor=RGBColor(0xD8, 0xE9, 0xF6))
+        texto(slide, CONT_X0 + 0.3, y + 0.28, larg_p - 0.6, 0.45, pct(val),
+              tam=20, cor=WHITE, negrito=True, fonte=FONT_H)
+
+    x2 = CONT_X0 + larg_p + 0.4
+    larg2 = CONT_X1 - x2
+    texto(slide, x2, CONT_Y0, larg2, 0.3, "MARCAS COM MAIOR DESVIO", tam=11,
+          cor=AZUL_MARCA, negrito=True)
+    y = CONT_Y0 + 0.45
+    alt_card = min(1.25, (CONT_ALT - 0.45) / max(1, len(c["marcas"])) - 0.15)
+    for m in c["marcas"]:
+        retangulo(slide, x2, y, larg2, alt_card, CARD, raio=0.07, borda=BORDER)
+        texto(slide, x2 + 0.28, y + 0.16, larg2 * 0.4, 0.35, m["nome"], tam=14,
+              cor=TEXT, negrito=True, fonte=FONT_H)
+        desvio = m["grupo"] - m["mercado"]
+        texto(slide, x2 + 0.28, y + 0.58, larg2 * 0.45, 0.3,
+              f"desvio de {num(abs(desvio))} p.p. vs. mercado", tam=10, cor=MUTED)
+        for j, (rot, val) in enumerate([(dados["grupo"].upper(), m["grupo"]),
+                                        ("MERCADO", m["mercado"])]):
+            x = x2 + larg2 * 0.62 + j * larg2 * 0.19
+            texto(slide, x, y + 0.14, larg2 * 0.18, 0.22, rot, tam=8.5,
+                  cor=MUTED, negrito=True, alinha=PP_ALIGN.RIGHT)
+            texto(slide, x, y + 0.4, larg2 * 0.18, 0.4, pct(val), tam=16,
+                  cor=cor_var(val), negrito=True, fonte=FONT_H, alinha=PP_ALIGN.RIGHT)
+        y += alt_card + 0.15
+
+
+def preencher_marcas(slide, dados):
+    marcas = dados["marcas"][:MAX_LINHAS_RANKING]
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"),
+                 f"Top {len(marcas)} Marcas por Oportunidade")
+
+    if not marcas:
+        # Categorias sem marca própria (hortifrúti, por exemplo) podem
+        # deixar um comprador sem nenhuma marca no ranking - sem isso, o
+        # gráfico abaixo quebra tentando desenhar zero categorias.
+        texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.4,
+              "Nenhuma marca própria cadastrada nas categorias deste comprador.",
+              tam=12, cor=MUTED, italico=True)
+        return
+
+    larg_tab = CONT_LARG * 0.5
+    linhas = len(marcas) + 1
+    alt_linha = min(0.42, (CONT_ALT - 0.1) / linhas)
+    tab = slide.shapes.add_table(linhas, 4, Inches(CONT_X0), Inches(CONT_Y0),
+                                 Inches(larg_tab), Inches(alt_linha * linhas)).table
+    for col, fr in zip(tab.columns, (0.42, 0.19, 0.19, 0.20)):
+        col.width = Inches(larg_tab * fr)
+    for j, h in enumerate(["Marca", "Grupo", "Mercado", "Oportunidade"]):
+        estilizar_celula(tab.cell(0, j), h, tam=10, cor=WHITE, negrito=True,
+                         fundo=AZUL_MARCA,
+                         alinha=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.RIGHT)
+    for i, m in enumerate(marcas, start=1):
+        tab.rows[i].height = Inches(alt_linha)
+        zebra = WHITE if i % 2 else CARD
+        estilizar_celula(tab.cell(i, 0), m["nome"], tam=10, fundo=zebra,
+                         negrito=i <= 3)
+        estilizar_celula(tab.cell(i, 1), pct(m["grupo"]), tam=10,
+                         cor=cor_var(m["grupo"]), negrito=True, fundo=zebra,
+                         alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 2), pct(m["mercado"]), tam=10,
+                         cor=cor_var(m["mercado"]), fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 3), brl(m["oportunidade"]), tam=10,
+                         negrito=True, fundo=zebra, alinha=PP_ALIGN.RIGHT)
+
+    x2 = CONT_X0 + larg_tab + 0.4
+    ordenadas = list(reversed(marcas))
+    cd = CategoryChartData()
+    cd.categories = [m["nome"] for m in ordenadas]
+    cd.add_series("Oportunidade", tuple(m["oportunidade"] for m in ordenadas))
+    gf = slide.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(x2),
+                                Inches(CONT_Y0), Inches(CONT_X1 - x2),
+                                Inches(CONT_ALT - 0.5), cd)
+    estilizar_grafico(gf.chart, AZUL_MARCA, formato='"R$ "#,##0', tam_rotulo=9)
+
+
+def preencher_acoes(slide, dados):
+    definir_texto(por_nome(slide, "CaixaDeTexto 3"), "Próximos Passos")
+
+    c1 = dados["categorias"][0] if dados["categorias"] else {"nome": "—", "oportunidade": 0.0}
+    acoes = [
+        ("01", f"Recuperar {c1['nome']}",
+         f"Maior oportunidade da análise ({brl(c1['oportunidade'])}). Revisar "
+         "sortimento e ruptura das marcas em maior queda."),
+        ("02", "Reativar marcas zeradas",
+         "Marcas com variação de -100% na rede merecem checagem prioritária de "
+         "cadastro e abastecimento."),
+        ("03", "Fechar o maior gap vs. mercado",
+         "Priorizar categorias onde a rede caiu enquanto o mercado cresceu — "
+         "é onde a recuperação é mais rápida."),
+        ("04", "Acompanhar mensalmente",
+         "Monitorar o gap entre a rede e o mercado por categoria para antecipar "
+         "novos desvios antes que cresçam."),
+    ]
+    larg = (CONT_LARG - 0.35) / 2
+    alt = (CONT_ALT - 0.3) / 2
+    for i, (num_, tit, desc) in enumerate(acoes):
+        x = CONT_X0 + (i % 2) * (larg + 0.35)
+        y = CONT_Y0 + (i // 2) * (alt + 0.3)
+        retangulo(slide, x, y, larg, alt, CARD, raio=0.06, borda=BORDER)
+        texto(slide, x + 0.3, y + 0.22, 0.7, 0.4, num_, tam=19, cor=DOURADO_MARCA,
+              negrito=True, fonte=FONT_H)
+        texto(slide, x + 1.0, y + 0.24, larg - 1.3, 0.35, tit, tam=13.5,
+              cor=AZUL_MARCA, negrito=True, fonte=FONT_H)
+        texto(slide, x + 1.0, y + 0.66, larg - 1.3, alt - 0.85, desc, tam=10.5,
+              cor=TEXT, espaco=1.2)
+
+
+# ============================================================================
+# 5. MONTAGEM DOS DADOS (DataFrames do pipeline -> dict que os slides esperam)
+# ============================================================================
+
+
+def montar_dados_apresentacao(df_categoria_cpr, df_marca_cpr, marcas_por_categoria,
+                              comprador, canal_label):
+    """
+    Monta o dict de dados de UM comprador/canal a partir dos DataFrames já
+    prontos do pipeline.
+
+    df_categoria_cpr: TODAS as categorias do comprador naquele canal (não só
+    o Top 10 que vai pro e-mail) — é dividido aqui em "categorias"
+    (Oportunidade Calculada < 0, o que precisa de atenção) e "positivos"
+    (>= 0, onde a rede já acompanha ou supera o mercado).
+    df_marca_cpr: Top 10 marcas do comprador naquele canal (ranking,
+    conceito separado — continua limitado, não faz parte do pedido de
+    "todas as categorias").
+    marcas_por_categoria: {categoria: [{"nome","grupo","mercado"}, ...]},
+    calculado uma vez por canal sobre TODAS as categorias
+    (analise.top3_marcas_por_categoria) e compartilhado entre todos os
+    compradores daquele canal.
+    """
+    linha0 = df_categoria_cpr.iloc[0]
+
+    def _categoria_dict(row):
+        return {
+            "nome": row["Categoria"],
+            "var_grupo": row["Var.% Grupo"] * 100,
+            "var_mercado": row["Var.% Mercado"] * 100,
+            "oportunidade": abs(row["Oportunidade Calculada"]),
+            "marcas": marcas_por_categoria.get(row["Categoria"], []),
+        }
+
+    negativas = (
+        df_categoria_cpr[df_categoria_cpr["Oportunidade Calculada"] < 0]
+        .sort_values("Oportunidade Calculada")  # maior gap (mais negativa) primeiro
+    )
+    positivas = (
+        df_categoria_cpr[df_categoria_cpr["Oportunidade Calculada"] >= 0]
+        .sort_values("Oportunidade Calculada", ascending=False)  # maior superávit primeiro
+    )
+    oportunidades = [_categoria_dict(row) for _, row in negativas.iterrows()]
+    positivos = [_categoria_dict(row) for _, row in positivas.iterrows()]
+
+    marcas = [
+        {
+            "nome": row["Marca"],
+            "grupo": row["Var.% Grupo"] * 100,
+            "mercado": row["Var.% Mercado"] * 100,
+            "oportunidade": abs(row["Oportunidade Calculada"]),
+        }
+        for _, row in df_marca_cpr.iterrows()
+    ]
+
+    return {
+        "cliente": comprador,
+        "grupo": config.GRUPO_NOME,
+        "periodo": f"Análise de Performance por Categoria — {canal_label}",
+        "var_grupo_total": linha0["Var.% Grupo Total"] * 100,
+        "var_mercado_total": linha0["Var.% Mercado Total"] * 100,
+        "oportunidade_total": sum(c["oportunidade"] for c in oportunidades),
+        "categorias": oportunidades,
+        "positivos": positivos,
+        "marcas": marcas,
+    }
+
+
+def caminho_arquivo(comprador, canal_label):
+    nome = f"{slug(comprador)}_{slug(canal_label)}.pptx"
+    return config.PASTA_APRESENTACOES / nome
+
+
+# ============================================================================
+# 6. MONTAGEM FINAL
+# ============================================================================
+
+
+def gerar(dados, saida):
+    n_conteudo = _contar_slides_necessarios(dados)
+    _montar_esqueleto(config.CAMINHO_TEMPLATE_PPTX, n_conteudo, saida)
+
+    prs = Presentation(saida)
+    slides = list(prs.slides)
+
+    preencher_capa(slides[0], dados)
+    # slides[1] = slide 2 do template — não é tocado, de propósito
+
+    idx = 2
+    preencher_resumo(slides[idx], dados); idx += 1
+
+    paginas_oportunidades = _paginar(dados["categorias"], MAX_LINHAS_TABELA_SECAO)
+    for n, pagina in enumerate(paginas_oportunidades, start=1):
+        preencher_tabela_secao(slides[idx], "Oportunidades", pagina, n, len(paginas_oportunidades))
+        idx += 1
+
+    if dados["categorias"]:
+        preencher_prioridade(slides[idx], dados); idx += 1
+
+    paginas_positivos = _paginar(dados["positivos"], MAX_LINHAS_TABELA_SECAO)
+    for n, pagina in enumerate(paginas_positivos, start=1):
+        preencher_tabela_secao(slides[idx], "Destaques Positivos", pagina, n, len(paginas_positivos))
+        idx += 1
+
+    preencher_marcas(slides[idx], dados); idx += 1
+    preencher_acoes(slides[idx], dados); idx += 1
+    # slide seguinte (último) = "Obrigado" do template — não é tocado
+
+    prs.save(saida)
+    return len(list(prs.slides))
+
+
+def gerar_para_comprador(df_categoria_cpr, df_marca_cpr, marcas_por_categoria,
+                         comprador, canal_label):
+    """Atalho: monta os dados e já gera o arquivo no caminho padrão
+    (config.PASTA_APRESENTACOES), devolvendo o Path gerado."""
+    dados = montar_dados_apresentacao(df_categoria_cpr, df_marca_cpr,
+                                      marcas_por_categoria, comprador, canal_label)
+    saida = caminho_arquivo(comprador, canal_label)
+    gerar(dados, str(saida))
+    return saida

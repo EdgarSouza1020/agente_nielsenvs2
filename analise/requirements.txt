@@ -4,3 +4,4 @@ pandas
 pyarrow
 openpyxl
 python-dotenv
+python-pptx
