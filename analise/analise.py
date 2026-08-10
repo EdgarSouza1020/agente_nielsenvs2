@@ -82,3 +82,9 @@ def salvar_resultado_final(
         df_final_marca_varejo.to_excel(writer, sheet_name="Top10_Marca", index=False)
         df_final_atacado.to_excel(writer, sheet_name="Atacado_Categoria", index=False)
         df_final_marca_atacado.to_excel(writer, sheet_name="Atacado_Marca", index=False)
+
+
+
+
+
+print("Hello World!")
