@@ -1,0 +1,15 @@
+# dados sincronizados com o servidor — não fazem parte do código
+/bi_montado/
+/fontedados/
+/saida_final/
+
+# configuração por máquina — nunca commitar (contém credenciais)
+.env
+
+# scratch/local, gerado em tempo de execução
+raspagem/downloads_temp/
+raspagem/debug/
+
+# python
+__pycache__/
+*.pyc
