@@ -1,6 +1,7 @@
 """
 Plano de ação em nível de SKU (código de barras) — usado nos slides
-"Categoria Prioritária — Ações em SKU" e "Competitividade" do PPTX.
+"Categoria Prioritária — Ações em SKU", "Competitividade" e "Padrão de
+Mercado" do PPTX.
 
 Cruza dim_produto_nielsen.parquet (Comprador/Categoria/Marca/Produto por
 código de barras) com fato_venda_nielsen_barra.parquet (Venda, Price Índex,
@@ -25,28 +26,39 @@ def classificar_curva_abc(df, coluna_valor):
     return curva.reindex(df.index)
 
 
-def preco_acima_mercado(df_barra_grupo, df_produto, categoria, price_index_min=110, top_n=4):
+def preco_acima_mercado(df_barra_grupo, df_barra_mercado, df_produto, categoria, price_index_min=110, top_n=4):
     """
     SKUs da categoria (todas as marcas) com venda real na rede e preço
     (Price Índex) price_index_min% ou mais acima da média do mercado.
-    Ordenado pela venda da rede desc (relevância pra nós).
+    Ordenado pela venda da rede desc (relevância pra nós). Traz o PMV,
+    Curva ABC (pela nossa própria venda) e "% PDVs com venda" (nossa
+    distribuição) da rede, além do PMV e "% Venda Oferta" do mercado pra
+    comparação direta no slide.
     """
     produtos_categoria = df_produto[df_produto["Categoria"] == categoria]
     if produtos_categoria.empty:
         return []
 
     ids = set(produtos_categoria["%IdProdutoBarra"])
-    sub = df_barra_grupo[
-        df_barra_grupo["%IdProdutoBarra"].isin(ids)
-        & (df_barra_grupo["Venda"] > 0)
-        & (df_barra_grupo["Price Índex"] >= price_index_min)
-    ]
+    universo_grupo = df_barra_grupo[
+        df_barra_grupo["%IdProdutoBarra"].isin(ids) & (df_barra_grupo["Venda"] > 0)
+    ].copy()
+    if universo_grupo.empty:
+        return []
+    universo_grupo["Curva Grupo"] = classificar_curva_abc(universo_grupo, "Venda")
+
+    sub = universo_grupo[universo_grupo["Price Índex"] >= price_index_min]
     if sub.empty:
         return []
-
     sub = sub.sort_values("Venda", ascending=False).head(top_n)
-    merged = sub.merge(produtos_categoria[["%IdProdutoBarra", "Produto", "Marca"]],
-                       on="%IdProdutoBarra", how="left")
+
+    mercado_cols = df_barra_mercado.loc[
+        df_barra_mercado["%IdProdutoBarra"].isin(ids), ["%IdProdutoBarra", "PMV", "% Venda Oferta"]
+    ].rename(columns={"PMV": "PMV Mercado", "% Venda Oferta": "% Venda Oferta Mercado"})
+    merged = (
+        sub.merge(produtos_categoria[["%IdProdutoBarra", "Produto", "Marca"]], on="%IdProdutoBarra", how="left")
+           .merge(mercado_cols, on="%IdProdutoBarra", how="left")
+    )
     return [
         {
             "nome": row["Produto"],
@@ -55,7 +67,11 @@ def preco_acima_mercado(df_barra_grupo, df_produto, categoria, price_index_min=1
             "venda": row["Venda"],
             "price_index": row["Price Índex"],
             "pmv": row["PMV"],
+            "pmv_mercado": row["PMV Mercado"],
             "venda_oferta": row["% Venda Oferta"],
+            "venda_oferta_mercado": row["% Venda Oferta Mercado"],
+            "curva_grupo": row["Curva Grupo"],
+            "distribuicao": row["% PDVs com venda"],
         }
         for _, row in merged.iterrows()
     ]
@@ -65,6 +81,12 @@ def candidatos_sortimento(df_barra_grupo, df_barra_mercado, df_produto, categori
     """
     SKUs da categoria vendidos no mercado mas SEM nenhuma venda na rede
     (candidatos a cadastro). Ordenado pela venda do mercado desc.
+
+    Rank/Curva são calculados sobre o UNIVERSO inteiro da categoria no
+    mercado (não só os candidatos) - "rank_mercado" = posição de venda do
+    item entre todos os produtos da categoria vendidos no mercado (1 = o
+    mais vendido); "curva_mercado" = Curva ABC nesse mesmo universo;
+    "distribuicao" = "% PDVs com venda" (presença nos concorrentes).
     """
     produtos_categoria = df_produto[df_produto["Categoria"] == categoria]
     if produtos_categoria.empty:
@@ -81,14 +103,20 @@ def candidatos_sortimento(df_barra_grupo, df_barra_mercado, df_produto, categori
     if not faltantes:
         return []
 
-    sub = df_barra_mercado[
-        df_barra_mercado["%IdProdutoBarra"].isin(faltantes)
-        & (df_barra_mercado["Venda"] > 0)
-    ]
+    universo_mercado = df_barra_mercado[
+        df_barra_mercado["%IdProdutoBarra"].isin(ids) & (df_barra_mercado["Venda"] > 0)
+    ].copy()
+    if universo_mercado.empty:
+        return []
+
+    universo_mercado["Curva Mercado"] = classificar_curva_abc(universo_mercado, "Venda")
+    universo_mercado = universo_mercado.sort_values("Venda", ascending=False).reset_index(drop=True)
+    universo_mercado["Rank Mercado"] = universo_mercado.index + 1
+
+    sub = universo_mercado[universo_mercado["%IdProdutoBarra"].isin(faltantes)].head(top_n)
     if sub.empty:
         return []
 
-    sub = sub.sort_values("Venda", ascending=False).head(top_n)
     merged = sub.merge(produtos_categoria[["%IdProdutoBarra", "Produto", "Marca"]],
                        on="%IdProdutoBarra", how="left")
     return [
@@ -97,7 +125,13 @@ def candidatos_sortimento(df_barra_grupo, df_barra_mercado, df_produto, categori
             "codigo_barras": row["%IdProdutoBarra"],
             "marca": row["Marca"],
             "venda_mercado": row["Venda"],
+            "variacao_mercado": (
+                (row["Venda"] / row["Venda Ano Ant"] - 1) * 100 if row["Venda Ano Ant"] > 0 else None
+            ),
             "pmv_mercado": row["PMV"],
+            "rank_mercado": int(row["Rank Mercado"]),
+            "curva_mercado": row["Curva Mercado"],
+            "distribuicao": row["% PDVs com venda"],
         }
         for _, row in merged.iterrows()
     ]
@@ -125,8 +159,8 @@ def competitividade_curva_a(df_barra_grupo, df_barra_mercado, df_produto, compra
 
     grupo["Curva Grupo"] = classificar_curva_abc(grupo, "Venda")
     mercado["Curva Mercado"] = classificar_curva_abc(mercado, "Venda")
-    mercado_cols = mercado[["%IdProdutoBarra", "Venda", "PMV", "Curva Mercado"]].rename(
-        columns={"Venda": "Venda Mercado", "PMV": "PMV Mercado"}
+    mercado_cols = mercado[["%IdProdutoBarra", "Venda", "PMV", "% Venda Oferta", "Curva Mercado"]].rename(
+        columns={"Venda": "Venda Mercado", "PMV": "PMV Mercado", "% Venda Oferta": "% Venda Oferta Mercado"}
     )
 
     combinado = grupo.merge(mercado_cols, on="%IdProdutoBarra", how="inner")
@@ -151,15 +185,83 @@ def competitividade_curva_a(df_barra_grupo, df_barra_mercado, df_produto, compra
             "pmv_mercado": row["PMV Mercado"],
             "price_index": row["Price Índex"],
             "venda_oferta": row["% Venda Oferta"],
+            "venda_oferta_mercado": row["% Venda Oferta Mercado"],
+            "curva_grupo": row["Curva Grupo"],
+            "curva_mercado": row["Curva Mercado"],
         }
         for _, row in merged.iterrows()
     ]
 
 
+def padrao_preco_mercado(df_barra_grupo, df_barra_mercado, df_produto, categoria, largura_faixa=5, top_faixas=6):
+    """
+    Identifica o padrão de preço do MERCADO na categoria prioritária:
+    agrupa os SKUs vendidos em faixas de PMV de largura fixa (em R$),
+    definidas pelo PMV do MERCADO, e calcula participação na venda +
+    variação vs. ano anterior por faixa - dos dois lados (mercado e
+    grupo), pra comparar diretamente onde a rede está ganhando/perdendo
+    espaço dentro de cada faixa de preço. As faixas do grupo usam a MESMA
+    definição (baseada no PMV do mercado), pra comparar maçã com maçã -
+    um item caro que a rede vende barato ainda cai na faixa "cara" dele.
+    Só faz sentido pra UMA categoria por vez (a prioritária) - rodar pra
+    todas seria ruído.
+    """
+    produtos_categoria = df_produto[df_produto["Categoria"] == categoria]
+    if produtos_categoria.empty:
+        return []
+
+    ids = set(produtos_categoria["%IdProdutoBarra"])
+    sub_mercado = df_barra_mercado[
+        df_barra_mercado["%IdProdutoBarra"].isin(ids) & (df_barra_mercado["Venda"] > 0) & (df_barra_mercado["PMV"] > 0)
+    ].copy()
+    if sub_mercado.empty:
+        return []
+
+    maior_pmv = sub_mercado["PMV"].max()
+    n_faixas = int(maior_pmv // largura_faixa) + 2
+    bordas = [i * largura_faixa for i in range(n_faixas)]
+    sub_mercado["Faixa"] = pd.cut(sub_mercado["PMV"], bins=bordas, right=False)
+
+    faixa_por_sku = sub_mercado.set_index("%IdProdutoBarra")["Faixa"]
+    sub_grupo = df_barra_grupo[df_barra_grupo["%IdProdutoBarra"].isin(ids) & (df_barra_grupo["Venda"] > 0)].copy()
+    sub_grupo["Faixa"] = sub_grupo["%IdProdutoBarra"].map(faixa_por_sku)
+    sub_grupo = sub_grupo.dropna(subset=["Faixa"])
+
+    total_venda_mercado = sub_mercado["Venda"].sum()
+    total_venda_grupo = sub_grupo["Venda"].sum()
+    if total_venda_mercado <= 0:
+        return []
+
+    resultado = []
+    for faixa, grupo_mercado in sub_mercado.groupby("Faixa", observed=True):
+        venda_mercado = grupo_mercado["Venda"].sum()
+        if venda_mercado <= 0:
+            continue
+        venda_ano_ant_mercado = grupo_mercado["Venda Ano Ant"].sum()
+        variacao_mercado = (venda_mercado / venda_ano_ant_mercado - 1) * 100 if venda_ano_ant_mercado > 0 else None
+
+        grupo_grupo = sub_grupo[sub_grupo["Faixa"] == faixa]
+        venda_grupo = grupo_grupo["Venda"].sum()
+        venda_ano_ant_grupo = grupo_grupo["Venda Ano Ant"].sum()
+        variacao_grupo = (venda_grupo / venda_ano_ant_grupo - 1) * 100 if venda_ano_ant_grupo > 0 else None
+        participacao_grupo = (venda_grupo / total_venda_grupo * 100) if total_venda_grupo > 0 else 0.0
+
+        resultado.append({
+            "faixa": f"R$ {faixa.left:.0f} a R$ {faixa.right:.0f}",
+            "participacao_mercado": venda_mercado / total_venda_mercado * 100,
+            "variacao_mercado": variacao_mercado,
+            "participacao_grupo": participacao_grupo,
+            "variacao_grupo": variacao_grupo,
+        })
+
+    resultado.sort(key=lambda r: r["participacao_mercado"], reverse=True)
+    return resultado[:top_faixas]
+
+
 def montar_dados_sku(df_barra_grupo, df_barra_mercado, df_produto, comprador, categoria_prioritaria):
     """
     Monta o dict de dados de SKU pra UM comprador/canal, usado pelos slides
-    de plano de ação e competitividade do PPTX.
+    de plano de ação, competitividade e padrão de mercado do PPTX.
 
     df_barra_grupo/df_barra_mercado: fato_venda_nielsen_barra já filtrado
     pelo Canal (GTOP.../Mercado...) do canal em questão - filtrar uma vez
@@ -167,10 +269,11 @@ def montar_dados_sku(df_barra_grupo, df_barra_mercado, df_produto, comprador, ca
     do fato pra cada um dos ~20 compradores.
     """
     if categoria_prioritaria is not None:
-        preco_alto = preco_acima_mercado(df_barra_grupo, df_produto, categoria_prioritaria)
+        preco_alto = preco_acima_mercado(df_barra_grupo, df_barra_mercado, df_produto, categoria_prioritaria)
         sortimento = candidatos_sortimento(df_barra_grupo, df_barra_mercado, df_produto, categoria_prioritaria)
+        padrao_mercado = padrao_preco_mercado(df_barra_grupo, df_barra_mercado, df_produto, categoria_prioritaria)
     else:
-        preco_alto, sortimento = [], []
+        preco_alto, sortimento, padrao_mercado = [], [], []
 
     competitividade = competitividade_curva_a(df_barra_grupo, df_barra_mercado, df_produto, comprador)
 
@@ -178,5 +281,6 @@ def montar_dados_sku(df_barra_grupo, df_barra_mercado, df_produto, comprador, ca
         "categoria_prioritaria": categoria_prioritaria,
         "preco_alto": preco_alto,
         "sortimento": sortimento,
+        "padrao_mercado": padrao_mercado,
         "competitividade": competitividade,
     }

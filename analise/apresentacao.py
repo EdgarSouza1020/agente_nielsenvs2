@@ -37,6 +37,7 @@ from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE, XL_TICK_MARK
 
 import config
+import analise
 
 # ============================================================================
 # 1. IDENTIDADE VISUAL — extraída do template_oficial.pptx (não inventada)
@@ -74,27 +75,45 @@ MAX_LINHAS_RANKING = 12
 # mais de um slide se nem no piso a lista inteira couber (válvula de
 # segurança para os compradores com dezenas de categorias).
 ALT_LINHA_MAX = 0.42
-ALT_LINHA_MIN = 0.19
-MAX_LINHAS_TABELA_SECAO = int((CONT_ALT - 0.1) // ALT_LINHA_MIN)
+# 0.19in não é fisicamente suficiente pra uma linha de texto de 8pt + as
+# margens da célula (0.04in em cima/embaixo) - o PowerPoint precisa de uns
+# 0.21in pra isso, então uma tabela calculada com o piso antigo forçava o
+# PowerPoint a auto-crescer a altura de CADA linha, e a tabela inteira
+# acabava vazando pra fora do slide (bug visto com compradores de muitas
+# categorias, como o Sonemar Lotti). 0.23in dá uma folga real.
+ALT_LINHA_MIN = 0.23
+# Reserva de segurança (além da margem inferior do container) e o "+1" da
+# linha de cabeçalho (que também ocupa altura, mas não é um item da
+# lista) - sem contar os dois, o cálculo de quantos itens cabem numa
+# página só ficava certo "por acaso" pra listas pequenas.
+_RESERVA_TABELA_SECAO = 0.25
+MAX_LINHAS_TABELA_SECAO = int((CONT_ALT - _RESERVA_TABELA_SECAO) // ALT_LINHA_MIN) - 1
 
 # Tabela de "Competitividade": a coluna Item tem 2 parágrafos por célula
-# (nome do produto + código de barras, sempre juntos) - precisa de mais
-# altura de linha que uma tabela de 1 linha por célula, senão o conteúdo
-# não cabe na altura calculada e a tabela vaza pra fora do slide.
-ALT_LINHA_MIN_PRODUTO = 0.34
-MAX_LINHAS_TABELA_PRODUTO = int((CONT_ALT - 0.1) // ALT_LINHA_MIN_PRODUTO)
+# (nome do produto + código de barras, sempre juntos) - o PowerPoint
+# auto-cresce a altura da linha pra caber os 2 parágrafos, então (diferente
+# das outras tabelas) não dá pra encolher livremente: usa altura FIXA,
+# generosa o bastante pra 2 linhas de texto sempre couberem, em vez de
+# calcular dinamicamente com base na quantidade de linhas.
+ALT_LINHA_PRODUTO = 0.46
+MAX_LINHAS_TABELA_PRODUTO = int((CONT_ALT - 0.1) // ALT_LINHA_PRODUTO)
+# Nomes de produto da Nielsen podem ser bem longos - trunca pra garantir
+# que o nome nunca precise de mais de 1 linha (senão o auto-grow do
+# PowerPoint estoura a altura fixa acima).
+TAM_MAX_NOME_PRODUTO = 46
 
 
 def _tam_para_altura(alt_linha):
-    if alt_linha >= 0.38:
+    # Cada limiar deixa uma folga real acima do mínimo físico da fonte
+    # (tamanho*1.2/72 + 0.08in de margem de célula), pro PowerPoint nunca
+    # precisar auto-crescer a linha além do que foi calculado.
+    if alt_linha >= 0.34:
         return 10.5
-    if alt_linha >= 0.30:
+    if alt_linha >= 0.28:
         return 10
-    if alt_linha >= 0.24:
+    if alt_linha >= 0.26:
         return 9
-    if alt_linha >= ALT_LINHA_MIN:
-        return 8
-    return 7.5
+    return 8
 
 
 def _paginar(lista, tamanho):
@@ -152,6 +171,34 @@ def definir_texto(shape, novo_texto):
             r.text = ""
     else:
         p.add_run().text = novo_texto
+
+
+def definir_titulo(slide, texto_titulo):
+    """Título do slide de conteúdo (shape "CaixaDeTexto 3") - encolhe a
+    fonte conforme o texto cresce, porque vários títulos são montados
+    dinamicamente (nome de categoria/comprador + sufixo) e podem passar do
+    tamanho pensado pro template (30pt), quebrando linha e sobrepondo o
+    conteúdo logo abaixo."""
+    shape = por_nome(slide, "CaixaDeTexto 3")
+    n = len(texto_titulo)
+    if n <= 22:
+        tam = 30
+    elif n <= 32:
+        tam = 24
+    elif n <= 45:
+        tam = 19
+    else:
+        tam = 15
+    p = shape.text_frame.paragraphs[0]
+    if p.runs:
+        p.runs[0].text = texto_titulo
+        p.runs[0].font.size = Pt(tam)
+        for r in p.runs[1:]:
+            r.text = ""
+    else:
+        r = p.add_run()
+        r.text = texto_titulo
+        r.font.size = Pt(tam)
 
 
 def por_nome(slide, nome):
@@ -225,10 +272,17 @@ def estilizar_celula(cel, txt, tam=11, cor=TEXT, negrito=False, fundo=None,
     r.font.color.rgb = cor
 
 
-def estilizar_celula_produto(cel, nome, codigo_barras, tam=10, fundo=None):
+def estilizar_celula_produto(cel, nome, codigo_barras, tam=9, fundo=None):
     """Célula de tabela pra um item de SKU: nome do produto na primeira
     linha, código de barras (menor, muted) na segunda - regra da
-    diretoria: todo item de SKU vem acompanhado do código de barras."""
+    diretoria: todo item de SKU vem acompanhado do código de barras.
+
+    O nome é truncado (TAM_MAX_NOME_PRODUTO) pra garantir 1 linha só -
+    a altura de linha da tabela é FIXA (ALT_LINHA_PRODUTO), então um nome
+    que quebrasse em 2 linhas estouraria a altura da linha e vazaria pra
+    fora do slide (bug já visto antes com altura calculada dinamicamente)."""
+    if len(nome) > TAM_MAX_NOME_PRODUTO:
+        nome = nome[:TAM_MAX_NOME_PRODUTO - 1].rstrip() + "…"
     cel.margin_left = Inches(0.12)
     cel.margin_right = Inches(0.12)
     cel.margin_top = Inches(0.04)
@@ -240,7 +294,7 @@ def estilizar_celula_produto(cel, nome, codigo_barras, tam=10, fundo=None):
     else:
         cel.fill.background()
     tf = cel.text_frame
-    tf.word_wrap = True
+    tf.word_wrap = False
     r1 = tf.paragraphs[0].add_run()
     r1.text = nome
     r1.font.size = Pt(tam)
@@ -293,9 +347,11 @@ def _contar_slides_necessarios(dados):
     paginas_positivos = len(_paginar(dados["positivos"], MAX_LINHAS_TABELA_SECAO))
     paginas_competitividade = len(_paginar(dados.get("competitividade", []), MAX_LINHAS_TABELA_PRODUTO))
     tem_prioridade = 1 if dados["categorias"] else 0
+    tem_padrao_mercado = 1 if dados.get("padrao_mercado") else 0
     # resumo(1) + oportunidades(N) + prioridade(0 ou 1) + ações em SKU(0 ou 1)
-    # + positivos(N) + marcas oportunidades(1) + marcas positivas(1) + competitividade(N)
-    return (1 + paginas_oportunidades + tem_prioridade + tem_prioridade
+    # + padrão de mercado(0 ou 1) + positivos(N) + marcas oportunidades(1)
+    # + marcas positivas(1) + competitividade(N)
+    return (1 + paginas_oportunidades + tem_prioridade + tem_prioridade + tem_padrao_mercado
            + paginas_positivos + 1 + 1 + paginas_competitividade)
 
 
@@ -422,19 +478,46 @@ def _montar_esqueleto(template_path, n_conteudo, saida_path):
 
 
 def preencher_capa(slide, dados):
-    definir_texto(por_nome(slide, "CaixaDeTexto 2"), dados["cliente"])
+    # Nome do comprador na capa - fonte do template é grande (54pt) pensada
+    # pra nomes curtos; comprador com nome longo (ex.: "Marlon Luis Dos
+    # Santos", "Elisa Henkels - Almoxarifado") quebrava em 2 linhas e
+    # sobrepunha o subtítulo logo abaixo, que já começa colado no fim da
+    # caixa do título.
+    shape_titulo = por_nome(slide, "CaixaDeTexto 2")
+    nome = dados["cliente"]
+    n = len(nome)
+    if n <= 16:
+        tam = 54
+    elif n <= 22:
+        tam = 40
+    elif n <= 28:
+        tam = 32
+    else:
+        tam = 26
+    p = shape_titulo.text_frame.paragraphs[0]
+    if p.runs:
+        p.runs[0].text = nome
+        p.runs[0].font.size = Pt(tam)
+        for r in p.runs[1:]:
+            r.text = ""
+    else:
+        r = p.add_run()
+        r.text = nome
+        r.font.size = Pt(tam)
+
     definir_texto(por_nome(slide, "CaixaDeTexto 3"), dados["periodo"])
 
 
 def preencher_resumo(slide, dados):
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"), "Resumo Executivo")
+    definir_titulo(slide, "Resumo Executivo")
 
     gap = dados["var_grupo_total"] - dados["var_mercado_total"]
     kpis = [
         (pct(dados["var_grupo_total"]), dados["grupo"], VERDE if dados["var_grupo_total"] >= 0 else VERMELHO_MARCA),
         (pct(dados["var_mercado_total"]), "Mercado", AZUL_MARCA),
         (f"{num(gap, sinal=True)} p.p.", "Gap vs. Benchmark", VERMELHO_MARCA if gap < 0 else VERDE),
-        (brl_sinal(dados["oportunidade_total"]), "Oportunidade Total", DOURADO_MARCA),
+        (brl_sinal(dados["oportunidade_cesta"]), "Resultado vs. Mercado (Cesta)",
+         VERDE if dados["oportunidade_cesta"] >= 0 else DOURADO_MARCA),
     ]
     larg = (CONT_LARG - 0.3 * 3) / 4
     x = CONT_X0
@@ -447,17 +530,21 @@ def preencher_resumo(slide, dados):
               cor=TEXT, negrito=True)
         x += larg + 0.3
 
+    total_categorias = len(dados["categorias"]) + len(dados["positivos"])
+    resultado_cesta = "um ganho" if dados["oportunidade_cesta"] >= 0 else "uma perda"
     y2 = CONT_Y0 + 1.35 + 0.4
     texto(slide, CONT_X0, y2, CONT_LARG, 0.3, "DIAGNÓSTICO", tam=11,
           cor=DOURADO_MARCA, negrito=True)
-    texto(slide, CONT_X0, y2 + 0.4, CONT_LARG, 1.6,
+    texto(slide, CONT_X0, y2 + 0.4, CONT_LARG, 2.0,
           [f"A {dados['grupo']} teve variação de {num(dados['var_grupo_total'], sinal=True)}% "
-           f"enquanto o mercado variou {num(dados['var_mercado_total'], sinal=True)}% "
-           "nas mesmas categorias.",
+           f"enquanto o mercado variou {num(dados['var_mercado_total'], sinal=True)}% nas mesmas "
+           f"categorias — {resultado_cesta} de {brl_sinal(dados['oportunidade_cesta'])} na cesta "
+           "toda em relação ao que a receita seria se tivesse acompanhado o mercado.",
            "",
-           f"As {len(dados['categorias'])} categorias analisadas somam "
-           f"{brl_sinal(dados['oportunidade_total'])} em oportunidade consolidada."],
-          tam=13, cor=TEXT, espaco=1.25)
+           f"De {total_categorias} categorias analisadas, {len(dados['positivos'])} performam acima "
+           f"ou em linha com o mercado e {len(dados['categorias'])} têm oportunidade — juntas, essas "
+           f"categorias somam {brl_sinal(dados['oportunidade_total'])} em potencial de recuperação."],
+          tam=12.5, cor=TEXT, espaco=1.25)
 
 
 def preencher_tabela_secao(slide, titulo_base, categorias_pagina, parte, total_partes):
@@ -470,7 +557,7 @@ def preencher_tabela_secao(slide, titulo_base, categorias_pagina, parte, total_p
     titulo = titulo_base
     if total_partes > 1:
         titulo += f" ({parte} de {total_partes})"
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"), titulo)
+    definir_titulo(slide, titulo)
 
     if not categorias_pagina:
         texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.4,
@@ -478,7 +565,7 @@ def preencher_tabela_secao(slide, titulo_base, categorias_pagina, parte, total_p
         return
 
     linhas = len(categorias_pagina) + 1
-    alt_linha = max(ALT_LINHA_MIN, min(ALT_LINHA_MAX, (CONT_ALT - 0.1) / linhas))
+    alt_linha = max(ALT_LINHA_MIN, min(ALT_LINHA_MAX, (CONT_ALT - _RESERVA_TABELA_SECAO) / linhas))
     tam = _tam_para_altura(alt_linha)
 
     tab = slide.shapes.add_table(linhas, 4, Inches(CONT_X0), Inches(CONT_Y0),
@@ -505,7 +592,7 @@ def preencher_tabela_secao(slide, titulo_base, categorias_pagina, parte, total_p
 
 def preencher_prioridade(slide, dados):
     c = dados["categorias"][0]
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"), c["nome"])
+    definir_titulo(slide, c["nome"])
 
     larg_p = CONT_LARG * 0.30
     retangulo(slide, CONT_X0, CONT_Y0, larg_p, CONT_ALT, AZUL_MARCA, raio=0.05)
@@ -529,10 +616,26 @@ def preencher_prioridade(slide, dados):
     larg2 = CONT_X1 - x2
     larg3 = (larg2 - 0.3) / 2
     marcas = c.get("marcas") or {"negativas": [], "positivas": []}
-    _preencher_coluna_marcas(slide, x2, larg3, "MARCAS EM QUEDA",
+    _preencher_coluna_marcas(slide, x2, larg3, "MARCAS EM QUEDA (TOP 3)",
                              marcas["negativas"], VERMELHO_MARCA)
-    _preencher_coluna_marcas(slide, x2 + larg3 + 0.3, larg3, "MARCAS EM DESTAQUE",
+    _preencher_coluna_marcas(slide, x2 + larg3 + 0.3, larg3, "MARCAS EM DESTAQUE (TOP 3)",
                              marcas["positivas"], VERDE)
+
+
+def _linha_variacao_grupo(m):
+    """Texto da variação do grupo pra um item de marca: casos especiais
+    quando o número puro (%) engana - saída total de sortimento (tinha
+    venda ano passado, zerou este ano) e ausência de base de comparação
+    (não tinha venda ano passado, é item novo)."""
+    venda = m.get("venda")
+    venda_ano_ant = m.get("venda_ano_ant")
+    if venda is None or venda_ano_ant is None:
+        return f"Rede {pct(m['grupo'])}"
+    if venda_ano_ant > 0 and venda == 0:
+        return "Rede: saiu do sortimento"
+    if venda_ano_ant == 0 and venda > 0:
+        return "Rede: sem base comparativa"
+    return f"Rede {pct(m['grupo'])}"
 
 
 def _preencher_coluna_marcas(slide, x, larg, titulo, marcas, cor_titulo):
@@ -546,21 +649,29 @@ def _preencher_coluna_marcas(slide, x, larg, titulo, marcas, cor_titulo):
     y = CONT_Y0 + 0.45
     alt_card = min(1.55, (CONT_ALT - 0.45) / len(marcas) - 0.12)
     for m in marcas:
+        venda = m.get("venda")
+        venda_ano_ant = m.get("venda_ano_ant")
+        saiu_sortimento = venda_ano_ant is not None and venda_ano_ant > 0 and venda == 0
         retangulo(slide, x, y, larg, alt_card, CARD, raio=0.07, borda=BORDER)
         texto(slide, x + 0.22, y + 0.12, larg - 0.44, 0.3, m["nome"], tam=12.5,
               cor=TEXT, negrito=True, fonte=FONT_H)
         texto(slide, x + 0.22, y + 0.46, larg - 0.44, 0.26,
-              f"Rede {pct(m['grupo'])}   ·   Mercado {pct(m['mercado'])}",
+              f"{_linha_variacao_grupo(m)}   ·   Mercado {pct(m['mercado'])}",
               tam=9.5, cor=MUTED)
-        texto(slide, x + 0.22, y + alt_card - 0.36, larg - 0.44, 0.3,
-              brl_sinal(m["oportunidade"]), tam=13, cor=cor_var(m["oportunidade"]),
-              negrito=True, fonte=FONT_H)
+        if saiu_sortimento:
+            texto(slide, x + 0.22, y + alt_card - 0.36, larg - 0.44, 0.3,
+                  "Produto removido do sortimento", tam=11, cor=MUTED,
+                  negrito=True, italico=True, fonte=FONT_H)
+        else:
+            texto(slide, x + 0.22, y + alt_card - 0.36, larg - 0.44, 0.3,
+                  brl_sinal(m["oportunidade"]), tam=13, cor=cor_var(m["oportunidade"]),
+                  negrito=True, fonte=FONT_H)
         y += alt_card + 0.12
 
 
 def preencher_marcas_secao(slide, titulo_base, marcas, cor_serie):
     marcas = marcas[:MAX_LINHAS_RANKING]
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"), f"Marcas — {titulo_base}")
+    definir_titulo(slide, f"Marcas — {titulo_base}")
 
     if not marcas:
         # Categorias sem marca própria (hortifrúti, por exemplo) podem
@@ -628,25 +739,27 @@ def preencher_acoes_sku(slide, dados):
     outro. Só é chamado quando existe categoria prioritária.
     """
     categoria = dados.get("categoria_prioritaria")
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"),
-                 f"{categoria} — Ações em SKU" if categoria else "Ações em SKU")
+    definir_titulo(slide, f"{categoria} — Ações em SKU" if categoria else "Ações em SKU")
 
     larg = (CONT_LARG - 0.4) / 2
     _coluna_sku_preco_alto(slide, CONT_X0, larg, dados.get("sku_preco_alto", []))
     _coluna_sku_sortimento(slide, CONT_X0 + larg + 0.4, larg, dados.get("sku_sortimento", []))
 
 
-def _card_sku(slide, x, y, larg, alt_card, nome, codigo_barras, marca, linha_metrica, cor_metrica):
+def _card_sku(slide, x, y, larg, alt_card, nome, codigo_barras, marca, linhas_metrica, cor_metrica):
     """Card compacto de UM SKU: nome (com espaço garantido pra 2 linhas,
     nomes da Nielsen costumam ser longos), código de barras + marca
-    (menor, muted), e uma linha de métrica ancorada no rodapé do card."""
+    (menor, muted), e 1-2 linhas de métrica ancoradas no rodapé do card."""
     retangulo(slide, x, y, larg, alt_card, CARD, raio=0.07, borda=BORDER)
     texto(slide, x + 0.22, y + 0.08, larg - 0.44, 0.36, nome, tam=10,
           cor=TEXT, negrito=True, fonte=FONT_H, espaco=1.0)
     texto(slide, x + 0.22, y + 0.46, larg - 0.44, 0.2,
           f"Cód. {codigo_barras}  ·  {marca}", tam=8, cor=MUTED)
-    texto(slide, x + 0.22, y + alt_card - 0.3, larg - 0.44, 0.26,
-          linha_metrica, tam=9.5, cor=cor_metrica, negrito=True)
+    if isinstance(linhas_metrica, str):
+        linhas_metrica = [linhas_metrica]
+    alt_metrica = 0.22 * len(linhas_metrica)
+    texto(slide, x + 0.22, y + alt_card - alt_metrica - 0.06, larg - 0.44, alt_metrica,
+          linhas_metrica, tam=9.5, cor=cor_metrica, negrito=True, espaco=1.1)
 
 
 def _coluna_sku_preco_alto(slide, x, larg, itens):
@@ -658,12 +771,16 @@ def _coluna_sku_preco_alto(slide, x, larg, itens):
               "nesta categoria.", tam=10, cor=MUTED, italico=True, espaco=1.15)
         return
     y = CONT_Y0 + 0.45
-    alt_card = min(1.15, (CONT_ALT - 0.45) / len(itens) - 0.12)
+    alt_card = min(1.3, (CONT_ALT - 0.45) / len(itens) - 0.12)
     for item in itens:
-        linha = (f"{num(item['price_index'] - 100, sinal=True)}% vs. mercado  ·  "
-                f"PMV {brl(item['pmv'])}")
+        linhas = [
+            f"Índice de Preço {item['price_index']:.0f}%  ·  Curva {item['curva_grupo']}  ·  "
+            f"Distribuição {item['distribuicao']:.0f}%",
+            f"PMV Rede {brl(item['pmv'])} · Mercado {brl(item['pmv_mercado'])}  ·  "
+            f"Oferta Rede {item['venda_oferta']:.0f}% / Mercado {item['venda_oferta_mercado']:.0f}%",
+        ]
         _card_sku(slide, x, y, larg, alt_card, item["nome"], item["codigo_barras"],
-                  item["marca"], linha, VERMELHO_MARCA)
+                  item["marca"], linhas, VERMELHO_MARCA)
         y += alt_card + 0.12
 
 
@@ -676,11 +793,17 @@ def _coluna_sku_sortimento(slide, x, larg, itens):
               tam=10, cor=MUTED, italico=True, espaco=1.15)
         return
     y = CONT_Y0 + 0.45
-    alt_card = min(1.15, (CONT_ALT - 0.45) / len(itens) - 0.12)
+    alt_card = min(1.5, (CONT_ALT - 0.45) / len(itens) - 0.12)
     for item in itens:
-        linha = f"Não cadastrado na rede  ·  Venda mercado {brl(item['venda_mercado'])}"
+        variacao = ("sem base comparativa" if item["variacao_mercado"] is None
+                   else f"{pct(item['variacao_mercado'])} vs. ano anterior")
+        linhas = [
+            f"#{item['rank_mercado']} mais vendido no mercado  ·  Curva {item['curva_mercado']}",
+            f"Venda Mercado {brl(item['venda_mercado'])}  ·  {variacao}",
+            f"PMV Mercado {brl(item['pmv_mercado'])}  ·  Distribuição {item['distribuicao']:.0f}%",
+        ]
         _card_sku(slide, x, y, larg, alt_card, item["nome"], item["codigo_barras"],
-                  item["marca"], linha, AZUL_MARCA)
+                  item["marca"], linhas, AZUL_MARCA)
         y += alt_card + 0.12
 
 
@@ -694,7 +817,7 @@ def preencher_competitividade(slide, itens_pagina, parte, total_partes):
     titulo = "Competitividade"
     if total_partes > 1:
         titulo += f" ({parte} de {total_partes})"
-    definir_texto(por_nome(slide, "CaixaDeTexto 3"), titulo)
+    definir_titulo(slide, titulo)
 
     if not itens_pagina:
         texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.5,
@@ -703,19 +826,20 @@ def preencher_competitividade(slide, itens_pagina, parte, total_partes):
         return
 
     linhas = len(itens_pagina) + 1
-    alt_linha = max(ALT_LINHA_MIN_PRODUTO, min(ALT_LINHA_MAX, (CONT_ALT - 0.1) / linhas))
-    tam = _tam_para_altura(alt_linha)
+    tam = 9
 
-    tab = slide.shapes.add_table(linhas, 5, Inches(CONT_X0), Inches(CONT_Y0),
-                                 Inches(CONT_LARG), Inches(alt_linha * linhas)).table
-    for col, fr in zip(tab.columns, (0.36, 0.15, 0.15, 0.17, 0.17)):
+    tab = slide.shapes.add_table(linhas, 8, Inches(CONT_X0), Inches(CONT_Y0),
+                                 Inches(CONT_LARG), Inches(ALT_LINHA_PRODUTO * linhas)).table
+    for col, fr in zip(tab.columns, (0.26, 0.11, 0.11, 0.12, 0.11, 0.11, 0.09, 0.09)):
         col.width = Inches(CONT_LARG * fr)
-    for j, h in enumerate(["Item", "PMV Mercado", "PMV Rede", "Índice de Preço", "% Venda Oferta"]):
-        estilizar_celula(tab.cell(0, j), h, tam=min(tam + 0.5, 10.5), cor=WHITE,
+    cabecalho = ["Item", "PMV Mercado", "PMV Rede", "Índice de Preço",
+                "% Oferta Rede", "% Oferta Mercado", "Curva Rede", "Curva Mercado"]
+    for j, h in enumerate(cabecalho):
+        estilizar_celula(tab.cell(0, j), h, tam=9, cor=WHITE,
                          negrito=True, fundo=AZUL_MARCA,
                          alinha=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.RIGHT)
     for i, item in enumerate(itens_pagina, start=1):
-        tab.rows[i].height = Inches(alt_linha)
+        tab.rows[i].height = Inches(ALT_LINHA_PRODUTO)
         zebra = WHITE if i % 2 else CARD
         estilizar_celula_produto(tab.cell(i, 0), item["nome"], item["codigo_barras"],
                                  tam=tam, fundo=zebra)
@@ -727,6 +851,82 @@ def preencher_competitividade(slide, itens_pagina, parte, total_partes):
                          cor=VERMELHO_MARCA, negrito=True, fundo=zebra, alinha=PP_ALIGN.RIGHT)
         estilizar_celula(tab.cell(i, 4), f"{item['venda_oferta']:.0f}%", tam=tam,
                          fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 5), f"{item['venda_oferta_mercado']:.0f}%", tam=tam,
+                         fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 6), str(item["curva_grupo"]), tam=tam,
+                         fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        estilizar_celula(tab.cell(i, 7), str(item["curva_mercado"]), tam=tam,
+                         fundo=zebra, alinha=PP_ALIGN.RIGHT)
+
+
+def preencher_padrao_mercado(slide, dados):
+    """
+    Slide "Padrão de Mercado" - só pra categoria prioritária: como o
+    mercado se comporta por faixa de preço (PMV), pra ajudar a enxergar
+    onde vale mais a pena focar dentro da categoria (ex.: "a faixa de R$
+    10 a R$ 15 concentra 40% da venda e cresce 12% vs. ano passado").
+    """
+    categoria = dados.get("categoria_prioritaria")
+    definir_titulo(slide, f"{categoria} — Padrão de Mercado" if categoria else "Padrão de Mercado")
+
+    faixas = dados.get("padrao_mercado") or []
+    if not faixas:
+        texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.5,
+              "Sem dados de mercado suficientes pra identificar um padrão de "
+              "preço nesta categoria.", tam=12, cor=MUTED, italico=True)
+        return
+
+    texto(slide, CONT_X0, CONT_Y0, CONT_LARG, 0.4,
+          "Como o mercado se distribui por faixa de preço médio (PMV) nesta categoria:",
+          tam=12, cor=MUTED, italico=True)
+
+    y0 = CONT_Y0 + 0.55
+    linhas = len(faixas) + 1
+    alt_linha = min(0.5, (CONT_Y1 - y0) / linhas)
+    tam = 10.5 if alt_linha >= 0.42 else 9
+
+    tab = slide.shapes.add_table(linhas, 5, Inches(CONT_X0), Inches(y0),
+                                 Inches(CONT_LARG), Inches(alt_linha * linhas)).table
+    for col, fr in zip(tab.columns, (0.24, 0.18, 0.18, 0.20, 0.20)):
+        col.width = Inches(CONT_LARG * fr)
+    cabecalho = ["Faixa de Preço", "% Venda Mercado", "Var. Mercado", "% Venda Rede", "Var. Rede"]
+    for j, h in enumerate(cabecalho):
+        estilizar_celula(tab.cell(0, j), h, tam=tam + 0.5, cor=WHITE, negrito=True,
+                         fundo=AZUL_MARCA, alinha=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.RIGHT)
+    for i, f in enumerate(faixas, start=1):
+        tab.rows[i].height = Inches(alt_linha)
+        zebra = WHITE if i % 2 else CARD
+        estilizar_celula(tab.cell(i, 0), f["faixa"], tam=tam, fundo=zebra, negrito=i == 1)
+        estilizar_celula(tab.cell(i, 1), f"{f['participacao_mercado']:.0f}%", tam=tam,
+                         fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        if f["variacao_mercado"] is None:
+            estilizar_celula(tab.cell(i, 2), "sem base", tam=tam, cor=MUTED,
+                             fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        else:
+            estilizar_celula(tab.cell(i, 2), pct(f["variacao_mercado"]), tam=tam,
+                             cor=cor_var(f["variacao_mercado"]), negrito=True, fundo=zebra,
+                             alinha=PP_ALIGN.RIGHT)
+        if f["participacao_grupo"] <= 0:
+            estilizar_celula(tab.cell(i, 3), "sem venda", tam=tam, cor=MUTED,
+                             fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        else:
+            estilizar_celula(tab.cell(i, 3), f"{f['participacao_grupo']:.0f}%", tam=tam,
+                             fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        if f["variacao_grupo"] is None:
+            estilizar_celula(tab.cell(i, 4), "sem base" if f["participacao_grupo"] > 0 else "—",
+                             tam=tam, cor=MUTED, fundo=zebra, alinha=PP_ALIGN.RIGHT)
+        else:
+            estilizar_celula(tab.cell(i, 4), pct(f["variacao_grupo"]), tam=tam,
+                             cor=cor_var(f["variacao_grupo"]), negrito=True, fundo=zebra,
+                             alinha=PP_ALIGN.RIGHT)
+
+    faixa_top = faixas[0]
+    y_nota = y0 + alt_linha * linhas + 0.25
+    if y_nota < CONT_Y1 - 0.3:
+        texto(slide, CONT_X0, y_nota, CONT_LARG, 0.4,
+              f"A faixa {faixa_top['faixa']} concentra a maior fatia da venda do mercado "
+              f"nesta categoria ({faixa_top['participacao_mercado']:.0f}%).",
+              tam=10.5, cor=MUTED, italico=True)
 
 
 # ============================================================================
@@ -787,22 +987,23 @@ def montar_dados_apresentacao(df_categoria_cpr, df_marca_cpr, marcas_por_categor
             "oportunidade": row["Oportunidade Calculada"],
             # queda de ~100% na rede = provável saída de sortimento (o item
             # zerou de venda), não só uma "queda forte" comum.
-            "descontinuada": var_grupo <= -99.9,
+            "descontinuada": row["Venda Ano Ant"] > 0 and row["Venda"] == 0,
         }
 
-    # Uma marca pode ter linha em várias categorias - dedup por Marca
-    # (mantendo a ocorrência mais extrema, já que veio ordenado) pra não
-    # repetir o mesmo nome duas vezes no ranking com números diferentes.
+    # Uma marca pode ter linha em várias categorias (ex.: vendida em 3
+    # categorias do mesmo comprador) - agrega por Marca ANTES de separar
+    # em Oportunidades/Destaques Positivos, senão a mesma marca podia
+    # aparecer nas duas tabelas ao mesmo tempo (queda numa categoria,
+    # destaque em outra) com números que pareciam contraditórios.
+    marcas_agregadas = analise.agregar_marcas_por_comprador(df_marca_cpr)
     marcas_neg = (
-        df_marca_cpr[df_marca_cpr["Oportunidade Calculada"] < 0]
+        marcas_agregadas[marcas_agregadas["Oportunidade Calculada"] < 0]
         .sort_values("Oportunidade Calculada")
-        .drop_duplicates(subset=["Marca"])
         .head(MAX_LINHAS_RANKING)
     )
     marcas_pos = (
-        df_marca_cpr[df_marca_cpr["Oportunidade Calculada"] >= 0]
+        marcas_agregadas[marcas_agregadas["Oportunidade Calculada"] >= 0]
         .sort_values("Oportunidade Calculada", ascending=False)
-        .drop_duplicates(subset=["Marca"])
         .head(MAX_LINHAS_RANKING)
     )
     marcas_oportunidades = [_marca_dict(row) for _, row in marcas_neg.iterrows()]
@@ -810,12 +1011,31 @@ def montar_dados_apresentacao(df_categoria_cpr, df_marca_cpr, marcas_por_categor
 
     dados_sku = dados_sku or {}
 
+    # "Oportunidade" só existe no parquet da Nielsen em nível de categoria -
+    # não dá pra somar direto as categorias negativas pra ter um total de
+    # comprador, porque isso ignora as categorias positivas (um comprador
+    # pode estar MELHOR que o mercado no total mesmo tendo categorias
+    # específicas com oportunidade). "oportunidade_cesta" é o gap real em
+    # R$ no nível comprador: receita atual do grupo vs. a receita que teria
+    # se tivesse acompanhado a variação do mercado no mesmo período -
+    # equivalente ao totalizador "nível cesta" da ferramenta da Nielsen.
+    # Pode ser positivo (grupo bateu o mercado no total) ou negativo.
+    venda_total_grupo = linha0["Venda Total Grupo"]
+    venda_ano_ant_total_grupo = linha0["Venda Ano Ant Total Grupo"]
+    var_mercado_total_fracao = linha0["Var.% Mercado Total"]
+    oportunidade_cesta = venda_total_grupo - venda_ano_ant_total_grupo * (1 + var_mercado_total_fracao)
+
     return {
         "cliente": comprador,
-        "grupo": config.GRUPO_NOME,
+        "grupo": config.GRUPO_NOME_POR_CANAL.get(canal_label, canal_label),
         "periodo": f"Análise de Performance por Categoria — {canal_label}",
         "var_grupo_total": linha0["Var.% Grupo Total"] * 100,
         "var_mercado_total": linha0["Var.% Mercado Total"] * 100,
+        "oportunidade_cesta": oportunidade_cesta,
+        # soma das categorias com oportunidade negativa - NÃO é o total do
+        # comprador (veja "oportunidade_cesta" acima); usado só pra medir
+        # o peso relativo de cada categoria dentro do que está mapeado
+        # como oportunidade (preencher_prioridade).
         "oportunidade_total": sum(c["oportunidade"] for c in oportunidades),
         "categorias": oportunidades,
         "positivos": positivos,
@@ -824,6 +1044,7 @@ def montar_dados_apresentacao(df_categoria_cpr, df_marca_cpr, marcas_por_categor
         "categoria_prioritaria": dados_sku.get("categoria_prioritaria"),
         "sku_preco_alto": dados_sku.get("preco_alto", []),
         "sku_sortimento": dados_sku.get("sortimento", []),
+        "padrao_mercado": dados_sku.get("padrao_mercado", []),
         "competitividade": dados_sku.get("competitividade", []),
     }
 
@@ -859,6 +1080,8 @@ def gerar(dados, saida):
     if dados["categorias"]:
         preencher_prioridade(slides[idx], dados); idx += 1
         preencher_acoes_sku(slides[idx], dados); idx += 1
+        if dados.get("padrao_mercado"):
+            preencher_padrao_mercado(slides[idx], dados); idx += 1
 
     paginas_positivos = _paginar(dados["positivos"], MAX_LINHAS_TABELA_SECAO)
     for n, pagina in enumerate(paginas_positivos, start=1):

@@ -3,6 +3,7 @@ Análise final: seleciona as maiores oportunidades, detalha por marca
 e monta o resumo de texto usado como entrada para a IA.
 """
 
+import numpy as np
 import pandas as pd
 
 import tratamento
@@ -42,7 +43,11 @@ def resumo_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTO
     nos slides do PPTX.
 
     Devolve {categoria: {"negativas": [...], "positivas": [...]}}, cada
-    item {"nome", "grupo", "mercado", "oportunidade"}.
+    item {"nome", "grupo", "mercado", "oportunidade", "venda", "venda_ano_ant"}
+    - "venda"/"venda_ano_ant" (grupo, em R$) vêm junto pra quem for exibir
+    a variação distinguir os casos especiais de -100% (saiu do sortimento)
+    e "sem venda no ano anterior" (sem base de comparação) de uma queda ou
+    alta comum.
     """
     df_marca = tratamento.montar_oportunidade(df_marca_bruto, ["Categoria", "Marca"], canal_grupo, canal_mercado)
     df_marca = df_marca[df_marca["Categoria"].isin(categorias_top)]
@@ -54,7 +59,8 @@ def resumo_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTO
     def _linhas(grupo):
         return [
             {"nome": r["Marca"], "grupo": r["Var.% Grupo"] * 100,
-             "mercado": r["Var.% Mercado"] * 100, "oportunidade": r["Oportunidade Calculada"]}
+             "mercado": r["Var.% Mercado"] * 100, "oportunidade": r["Oportunidade Calculada"],
+             "venda": r["Venda"], "venda_ano_ant": r["Venda Ano Ant"]}
             for _, r in grupo.iterrows()
         ]
 
@@ -75,6 +81,39 @@ def resumo_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTO
     for categoria, grupo in positivas.groupby("Categoria"):
         resultado[categoria]["positivas"] = _linhas(grupo)
     return resultado
+
+
+def agregar_marcas_por_comprador(df_marca_cpr):
+    """
+    Agrega df_marca_cpr (uma linha por Categoria x Marca) pra UMA linha por
+    Marca, somando Venda/Venda Ano Ant (grupo e mercado) e Oportunidade
+    Calculada (já em R$, soma direta é válida) por Marca inteira.
+
+    Sem essa agregação, uma marca vendida em várias categorias do mesmo
+    comprador podia aparecer ao mesmo tempo na tabela de "Oportunidades" (a
+    linha da categoria onde ela vai mal) e na de "Destaques Positivos" (a
+    linha da categoria onde ela vai bem) - correto por linha, mas
+    contraditório pra quem olha as duas tabelas juntas. Agregando primeiro
+    e classificando pelo resultado NET, cada marca cai em uma tabela só.
+    """
+    agrupado = df_marca_cpr.groupby("Marca", as_index=False).agg(
+        Venda=("Venda", "sum"),
+        **{"Venda Ano Ant": ("Venda Ano Ant", "sum")},
+        **{"Venda Mercado": ("Venda Mercado", "sum")},
+        **{"Venda Ano Ant Mercado": ("Venda Ano Ant Mercado", "sum")},
+        **{"Oportunidade Calculada": ("Oportunidade Calculada", "sum")},
+    )
+    # Sem venda no ano anterior = sem base de comparação (marca nova, por
+    # exemplo) - guarda contra divisão por zero em vez de virar inf; o
+    # sinal de "sem base" pra exibição vem do "Venda Ano Ant" == 0, não
+    # dessa variação (que fica 0.0 só pra não quebrar o resto do pipeline).
+    agrupado["Var.% Grupo"] = np.where(
+        agrupado["Venda Ano Ant"] > 0, agrupado["Venda"] / agrupado["Venda Ano Ant"] - 1, 0.0
+    )
+    agrupado["Var.% Mercado"] = np.where(
+        agrupado["Venda Ano Ant Mercado"] > 0, agrupado["Venda Mercado"] / agrupado["Venda Ano Ant Mercado"] - 1, 0.0
+    )
+    return agrupado
 
 
 def formatar_resumo_marcas(marcas_por_categoria):

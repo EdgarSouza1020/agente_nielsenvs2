@@ -40,9 +40,20 @@ def montar_canal(df_categoria_bruto, df_marca_bruto, df_produto, df_barra,
     df_marca_completo = df_marca_completo[df_marca_completo["Marca"] != "Na"]
     df_marca_completo = tratamento.mapear_email(df_marca_completo)
 
-    # Totais por comprador (soma simples, reaproveitada nas duas abas)
-    totais = tratamento.calcular_totais_por_comprador(df_categoria_completo)
-    colunas_totais = ["Comprador", "Var.% Grupo Total", "Var.% Mercado Total"]
+    # Totais por comprador (soma simples, reaproveitada nas duas abas).
+    # "Venda"/"Venda Ano Ant" são renomeadas antes do merge porque essas
+    # colunas já existem em df_categoria_completo/df_marca_completo em
+    # nível de categoria - sem renomear, o merge geraria "_x"/"_y". Viram
+    # a base do cálculo de "oportunidade de cesta" (nível comprador, não
+    # categoria) no PPTX: só temos "Oportunidade" da Nielsen no nível
+    # categoria, então a versão em R$ no nível cesta é derivada aqui:
+    # receita atual do grupo vs. a receita que teria se tivesse
+    # acompanhado a variação do mercado no mesmo período.
+    totais = tratamento.calcular_totais_por_comprador(df_categoria_completo).rename(
+        columns={"Venda": "Venda Total Grupo", "Venda Ano Ant": "Venda Ano Ant Total Grupo"}
+    )
+    colunas_totais = ["Comprador", "Var.% Grupo Total", "Var.% Mercado Total",
+                      "Venda Total Grupo", "Venda Ano Ant Total Grupo"]
     df_categoria_completo = df_categoria_completo.merge(totais[colunas_totais], on="Comprador", how="left")
     df_marca_completo = df_marca_completo.merge(totais[colunas_totais], on="Comprador", how="left")
 

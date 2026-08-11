@@ -55,7 +55,12 @@ CAMINHO_TEMPLATE_PPTX = BASE_DIR / "template_oficial.pptx"
 PASTA_APRESENTACOES = PASTA_SAIDA / "apresentacoes"
 PASTA_APRESENTACOES.mkdir(parents=True, exist_ok=True)
 
-GRUPO_NOME = "Rede Top"
+# Nome do grupo exibido no PPTX, varia por canal (mesma "Rede Top" de CNPJ,
+# mas com razão social diferente por canal de atuação).
+GRUPO_NOME_POR_CANAL = {
+    "Varejo": "Rede Top",
+    "Atacado": "Preceiro",
+}
 
 # ============================================================
 # MAPEAMENTO DE E-MAIL (compradores e gerentes)
