@@ -32,69 +32,69 @@ def selecionar_top_oportunidades(df, coluna_agrupamento, n=10, coluna_unica=None
     )
 
 
-def top3_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTOP Varejo", canal_mercado="Mercado Varejo"):
+def resumo_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTOP Varejo", canal_mercado="Mercado Varejo", n=3):
     """
-    Para as categorias que entraram no Top 10, pega a Var.% (Grupo e Mercado)
-    por Marca - já calculada pela Nielsen - e devolve as 3 marcas com pior
-    oportunidade em cada categoria, em formato numérico (% já multiplicado
-    por 100, mesma escala usada nos slides do PPTX).
+    Para cada categoria, as N marcas com maior oportunidade NEGATIVA (maior
+    queda) e as N marcas com maior oportunidade POSITIVA (maior destaque),
+    ambas ordenadas por relevância em R$ (mesmo critério usado no resto do
+    relatório). % já multiplicado por 100, "oportunidade" já com sinal
+    (negativo pra queda, positivo/zero pra destaque) - mesma escala usada
+    nos slides do PPTX.
 
-    Devolve {categoria: [{"nome", "grupo", "mercado"}, ...]}.
+    Devolve {categoria: {"negativas": [...], "positivas": [...]}}, cada
+    item {"nome", "grupo", "mercado", "oportunidade"}.
     """
     df_marca = tratamento.montar_oportunidade(df_marca_bruto, ["Categoria", "Marca"], canal_grupo, canal_mercado)
     df_marca = df_marca[df_marca["Categoria"].isin(categorias_top)]
     # "Na" é o valor que a Nielsen usa quando o produto não tem marca própria
     # (hortifrúti, por exemplo) - categorias como as do Sonemar (frutas e
-    # verduras) não têm marca de verdade, então não faz sentido destacá-la
-    # como se fosse uma das "3 piores marcas" da categoria.
+    # verduras) não têm marca de verdade, então não faz sentido destacá-la.
     df_marca = df_marca[df_marca["Marca"] != "Na"]
 
-    top3_marcas = (
-        df_marca
-        .loc[df_marca["Oportunidade Calculada"] < 0]
-        .sort_values(["Categoria", "Oportunidade Calculada"])
-        .groupby("Categoria")
-        .head(3)
+    def _linhas(grupo):
+        return [
+            {"nome": r["Marca"], "grupo": r["Var.% Grupo"] * 100,
+             "mercado": r["Var.% Mercado"] * 100, "oportunidade": r["Oportunidade Calculada"]}
+            for _, r in grupo.iterrows()
+        ]
+
+    negativas = (
+        df_marca[df_marca["Oportunidade Calculada"] < 0]
+        .sort_values(["Categoria", "Oportunidade Calculada"])  # mais negativa primeiro
+        .groupby("Categoria").head(n)
+    )
+    positivas = (
+        df_marca[df_marca["Oportunidade Calculada"] >= 0]
+        .sort_values(["Categoria", "Oportunidade Calculada"], ascending=[True, False])  # maior superávit primeiro
+        .groupby("Categoria").head(n)
     )
 
-    resultado = {}
-    for categoria, grupo in top3_marcas.groupby("Categoria"):
-        resultado[categoria] = [
-            {"nome": marca, "grupo": var_grupo * 100, "mercado": var_mercado * 100}
-            for marca, var_grupo, var_mercado in zip(
-                grupo["Marca"], grupo["Var.% Grupo"], grupo["Var.% Mercado"]
-            )
-        ]
+    resultado = {categoria: {"negativas": [], "positivas": []} for categoria in categorias_top}
+    for categoria, grupo in negativas.groupby("Categoria"):
+        resultado[categoria]["negativas"] = _linhas(grupo)
+    for categoria, grupo in positivas.groupby("Categoria"):
+        resultado[categoria]["positivas"] = _linhas(grupo)
     return resultado
 
 
 def formatar_resumo_marcas(marcas_por_categoria):
     """
-    Formata um dict já calculado (analise.top3_marcas_por_categoria) como o
-    texto-resumo usado na coluna "Resumo Marcas" do Excel final. Separado
-    da consulta pra quem já tem o dict pronto (main_analise.py) não
-    precisar reconsultar os dados brutos.
+    Formata um dict já calculado (analise.resumo_marcas_por_categoria) como
+    o texto-resumo (só as marcas em queda) usado na coluna "Resumo Marcas"
+    do Excel final. Separado da consulta pra quem já tem o dict pronto
+    (main_analise.py) não precisar reconsultar os dados brutos.
     """
     linhas = [
         {
             "Categoria": categoria,
             "Resumo Marcas": " | ".join(
                 f"{m['nome']}: Mercado {m['mercado']:.1f}%, Rede {m['grupo']:.1f}%"
-                for m in marcas
+                for m in info["negativas"]
             ),
         }
-        for categoria, marcas in marcas_por_categoria.items()
+        for categoria, info in marcas_por_categoria.items()
     ]
     return pd.DataFrame(linhas, columns=["Categoria", "Resumo Marcas"])
-
-
-def detalhar_top3_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTOP Varejo", canal_mercado="Mercado Varejo"):
-    """
-    Mesma informação de top3_marcas_por_categoria, formatada como o
-    texto-resumo usado na coluna "Resumo Marcas" do Excel final.
-    """
-    marcas_por_categoria = top3_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo, canal_mercado)
-    return formatar_resumo_marcas(marcas_por_categoria)
 
 
 def salvar_resultado_final(

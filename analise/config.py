@@ -27,12 +27,24 @@ PASTA_SAIDA.mkdir(parents=True, exist_ok=True)
 
 CAMINHO_FATO_CATEGORIA = PASTA_FONTEDADOS / "fato_venda_nielsen_categoria.parquet"
 CAMINHO_FATO_MARCA = PASTA_FONTEDADOS / "fato_venda_nielsen_marca.parquet"
+# Nível SKU (código de barras) - usado no plano de ação do PPTX (preço vs.
+# mercado, candidatos a sortimento, competitividade). CAMINHO_DIM_PRODUTO
+# tem a dimensão (Comprador/Categoria/Marca/Produto por código de barras);
+# CAMINHO_FATO_BARRA tem Venda/Price Índex/PMV/% Venda Oferta por semana e canal.
+CAMINHO_DIM_PRODUTO = PASTA_FONTEDADOS / "dim_produto_nielsen.parquet"
+CAMINHO_FATO_BARRA = PASTA_FONTEDADOS / "fato_venda_nielsen_barra.parquet"
 CAMINHO_SAIDA_FINAL = PASTA_SAIDA / "arquivo_final_n8n.xlsx"
 
 # NOVO: onde fica salvo o "fingerprint" (impressão digital) do último
 # parquet que já foi processado com sucesso pela análise. É contra esse
 # valor que /verificar-parquet compara pra saber se o conteúdo mudou.
 CAMINHO_ESTADO_ANALISE = PASTA_SAIDA / "_estado_analise.json"
+
+# Status gravado pelo raspagem.py (raspagem/config.py::CAMINHO_STATUS_EXECUCAO)
+# com a semana REAL da Nielsen (ex: "S31") - a coluna "%IdSemana" dos
+# parquet fica travada (sempre "222026"), então essa é a única fonte
+# confiável da semana. Usado só pra popular a coluna "Semana" do Excel.
+CAMINHO_STATUS_RASPAGEM = DADOS_DIR / "bi_montado" / "Nielsen" / "_status_ultima_execucao.json"
 
 # ============================================================
 # APRESENTAÇÃO (PPTX por comprador/canal, anexada ao e-mail pelo n8n)

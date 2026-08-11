@@ -23,6 +23,22 @@ def carregar_bases():
     return df_categoria, df_marca
 
 
+def carregar_produtos():
+    """Dimensão de produto (nível SKU/código de barras): Comprador,
+    Categoria, Segmento, Marca, Produto por %IdProdutoBarra."""
+    df_produto = pd.read_parquet(config.CAMINHO_DIM_PRODUTO)
+    df_produto = df_produto[df_produto["Comprador"] != "Não Localizado"]
+    df_produto = df_produto[df_produto["Categoria"] != "Outros"]
+    return df_produto
+
+
+def carregar_barra():
+    """Fato em nível de SKU (Venda, Price Índex, PMV, % Venda Oferta, %
+    PDVs com venda) por %IdProdutoBarra/Canal - sem filtro de Comprador/
+    Categoria aqui, isso é feito depois de juntar com carregar_produtos()."""
+    return pd.read_parquet(config.CAMINHO_FATO_BARRA)
+
+
 def montar_oportunidade(df, colunas_chave, canal_grupo="GTOP Varejo", canal_mercado="Mercado Varejo"):
     colunas_grupo = colunas_chave + ["Comprador", "Venda", "Venda Ano Ant", "Oportunidade", "% Varição Venda"]
     grupo = df.loc[df["Canal"] == canal_grupo, colunas_grupo].rename(columns={
