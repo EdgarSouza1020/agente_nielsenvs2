@@ -1097,6 +1097,12 @@ def gerar(dados, saida):
         idx += 1
     # slide seguinte (último) = "Obrigado" do template — não é tocado
 
+    # O template original vem com o autor de quem criou o slide-base (fica
+    # visível pra quem recebe o PPTX anexado no e-mail) - limpa antes de
+    # salvar pra sair só com "Rede Top", não o nome de uma pessoa.
+    prs.core_properties.author = "Rede Top"
+    prs.core_properties.last_modified_by = "Rede Top"
+
     prs.save(saida)
     return len(list(prs.slides))
 

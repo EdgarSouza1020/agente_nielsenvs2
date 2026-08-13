@@ -9,24 +9,14 @@ import pandas as pd
 import tratamento
 
 
-def selecionar_top_oportunidades(df, coluna_agrupamento, n=10, coluna_unica=None):
+def selecionar_top_oportunidades(df, coluna_agrupamento, n=10):
     """
     Filtra oportunidades negativas e pega as N maiores por grupo (Comprador, por padrão).
-
-    coluna_unica: quando informada (ex: "Marca"), garante que cada valor apareça
-    só uma vez por grupo - sem isso, uma mesma Marca pode ocupar várias posições
-    do Top 10 de um Comprador (ela se repete em várias Categorias), o que dava
-    a impressão de "duplicidade" na aba por Marca.
     """
-    df_ordenado = (
+    return (
         df
         .loc[df["Oportunidade Calculada"] < 0]
         .sort_values([coluna_agrupamento, "Oportunidade Calculada"])
-    )
-    if coluna_unica is not None:
-        df_ordenado = df_ordenado.drop_duplicates(subset=[coluna_agrupamento, coluna_unica])
-    return (
-        df_ordenado
         .groupby(coluna_agrupamento)
         .head(n)
         .reset_index(drop=True)
@@ -83,25 +73,25 @@ def resumo_marcas_por_categoria(df_marca_bruto, categorias_top, canal_grupo="GTO
     return resultado
 
 
-def agregar_marcas_por_comprador(df_marca_cpr):
+def agregar_marcas(df_marca, colunas_grupo):
     """
-    Agrega df_marca_cpr (uma linha por Categoria x Marca) pra UMA linha por
-    Marca, somando Venda/Venda Ano Ant (grupo e mercado) e Oportunidade
-    Calculada (já em R$, soma direta é válida) por Marca inteira.
+    Agrega df_marca (uma linha por Categoria x colunas_grupo) pra UMA linha
+    por colunas_grupo, somando Venda/Venda Ano Ant (grupo e mercado) por
+    inteiro e RECALCULANDO "Oportunidade Calculada" a partir desses totais -
+    não soma direto a "Oportunidade Calculada" de cada categoria.
 
-    Sem essa agregação, uma marca vendida em várias categorias do mesmo
-    comprador podia aparecer ao mesmo tempo na tabela de "Oportunidades" (a
-    linha da categoria onde ela vai mal) e na de "Destaques Positivos" (a
-    linha da categoria onde ela vai bem) - correto por linha, mas
-    contraditório pra quem olha as duas tabelas juntas. Agregando primeiro
-    e classificando pelo resultado NET, cada marca cai em uma tabela só.
+    Motivo: "Oportunidade" é Venda - Venda Ano Ant * (1 + Var.% Mercado), e
+    cada categoria tem seu próprio Var.% Mercado (uma pode estar em alta
+    enquanto outra cai). Somar as oportunidades por categoria mistura essas
+    taxas de mercado diferentes e dá um total que não bate com o valor que a
+    própria Nielsen mostra pra marca (ela recalcula com a variação de
+    mercado ponderada do conjunto, não soma as parcelas por categoria).
     """
-    agrupado = df_marca_cpr.groupby("Marca", as_index=False).agg(
+    agrupado = df_marca.groupby(colunas_grupo, as_index=False).agg(
         Venda=("Venda", "sum"),
         **{"Venda Ano Ant": ("Venda Ano Ant", "sum")},
         **{"Venda Mercado": ("Venda Mercado", "sum")},
         **{"Venda Ano Ant Mercado": ("Venda Ano Ant Mercado", "sum")},
-        **{"Oportunidade Calculada": ("Oportunidade Calculada", "sum")},
     )
     # Sem venda no ano anterior = sem base de comparação (marca nova, por
     # exemplo) - guarda contra divisão por zero em vez de virar inf; o
@@ -113,7 +103,59 @@ def agregar_marcas_por_comprador(df_marca_cpr):
     agrupado["Var.% Mercado"] = np.where(
         agrupado["Venda Ano Ant Mercado"] > 0, agrupado["Venda Mercado"] / agrupado["Venda Ano Ant Mercado"] - 1, 0.0
     )
+    agrupado["Oportunidade Calculada"] = (
+        agrupado["Venda"] - agrupado["Venda Ano Ant"] * (1 + agrupado["Var.% Mercado"])
+    )
     return agrupado
+
+
+def agregar_marcas_por_comprador(df_marca_cpr):
+    """
+    Atalho de agregar_marcas() pro caso do PPTX, onde df_marca_cpr já vem
+    filtrado a UM comprador - agrupa só por Marca.
+
+    Sem essa agregação, uma marca vendida em várias categorias do mesmo
+    comprador podia aparecer ao mesmo tempo na tabela de "Oportunidades" (a
+    linha da categoria onde ela vai mal) e na de "Destaques Positivos" (a
+    linha da categoria onde ela vai bem) - correto por linha, mas
+    contraditório pra quem olha as duas tabelas juntas. Agregando primeiro
+    e classificando pelo resultado NET, cada marca cai em uma tabela só.
+    """
+    return agregar_marcas(df_marca_cpr, ["Marca"])
+
+
+def montar_top_marcas_por_comprador(df_marca_completo, n=10):
+    """
+    Agrega TODAS as categorias de cada Marca por Comprador (mesma lógica de
+    agregar_marcas_por_comprador, usada no slide "Marcas - Oportunidades" do
+    PPTX) e seleciona as N marcas com maior oportunidade negativa por
+    Comprador - o que alimenta a aba Top10_Marca/Atacado_Marca do Excel.
+
+    Sem essa agregação, a oportunidade de uma marca vendida em várias
+    categorias do mesmo comprador ficava presa a UMA categoria (a linha
+    mais negativa) - batendo com a Nielsen só por acaso, quando a marca só
+    vendia numa categoria.
+
+    "Categoria" fica vazia no resultado (mantida só pra não mudar a
+    estrutura da planilha que o n8n consome): a oportunidade aqui já é da
+    marca inteira, olhando todas as categorias do comprador - não faz
+    sentido apontar uma categoria só.
+    """
+    colunas_extra = ["Comprador", "Email", "Email Gerente", "Var.% Grupo Total",
+                     "Var.% Mercado Total", "Venda Total Grupo", "Venda Ano Ant Total Grupo"]
+    info_comprador = df_marca_completo[colunas_extra].drop_duplicates(subset=["Comprador"])
+
+    marcas_agregadas = agregar_marcas(df_marca_completo, ["Comprador", "Marca"])
+    marcas_agregadas = marcas_agregadas.merge(info_comprador, on="Comprador", how="left")
+    marcas_agregadas["Categoria"] = ""
+
+    top_marcas = selecionar_top_oportunidades(marcas_agregadas, "Comprador", n=n)
+    return top_marcas[[
+        "Categoria", "Marca", "Comprador", "Venda", "Venda Ano Ant", "Oportunidade Calculada",
+        "Var.% Grupo", "Venda Mercado", "Venda Ano Ant Mercado", "Var.% Mercado",
+        "Email", "Email Gerente", "Var.% Grupo Total", "Var.% Mercado Total",
+        "Venda Total Grupo", "Venda Ano Ant Total Grupo",
+    ]]
 
 
 def formatar_resumo_marcas(marcas_por_categoria):

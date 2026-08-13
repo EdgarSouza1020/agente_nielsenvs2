@@ -67,7 +67,11 @@ def montar_canal(df_categoria_bruto, df_marca_bruto, df_produto, df_barra,
     # Top 10 oportunidades por Comprador, em cada aba - segue exatamente
     # como antes, é o que alimenta o Excel/e-mail do n8n.
     df_final = analise.selecionar_top_oportunidades(df_categoria_completo, "Comprador", n=10)
-    df_final_marca = analise.selecionar_top_oportunidades(df_marca_completo, "Comprador", n=10, coluna_unica="Marca")
+    # Agrega TODAS as categorias do comprador por Marca antes de rankear -
+    # mesma lógica do slide "Marcas - Oportunidades" do PPTX (analise.
+    # agregar_marcas_por_comprador), pra não travar a oportunidade da marca
+    # numa única categoria (ver analise.montar_top_marcas_por_comprador).
+    df_final_marca = analise.montar_top_marcas_por_comprador(df_marca_completo, n=10)
 
     resumo_marcas = analise.formatar_resumo_marcas(marcas_por_categoria)
     df_final = df_final.merge(resumo_marcas, on="Categoria", how="left")
