@@ -66,7 +66,7 @@ GRUPO_NOME_POR_CANAL = {
 # MAPEAMENTO DE E-MAIL (compradores e gerentes)
 # ============================================================
 EMAIL_COMPRADORES = {
-    "Julia Lavandoski Momm": "edgar.souza@redetop.com.br",
+    "Erica Duarte": "erica.duarte@redetop.com.br",
     "Juliana Masson": "juliana.masson@redetop.com.br",
     "Luiz Putka": "luiz.putka@redetop.com.br",
     "Luciano Giacomini": "luciano.giacomini@redetop.com.br",
@@ -84,7 +84,7 @@ EMAIL_COMPRADORES = {
 }
 
 EMAIL_GERENTES = {
-    "Julia Lavandoski Momm": "edgar.souza@redetop.com.br",
+    "Erica Duarte": "erica.duarte@redetop.com.br",
     "Juliana Masson": "erica.duarte@redetop.com.br",
     "Mariane Goncalves": "erica.duarte@redetop.com.br",
     #"Gabriel Arthur - Pad. Ind.": "erica.duarte@redetop.com.br",
