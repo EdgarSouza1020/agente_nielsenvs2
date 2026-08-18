@@ -1,0 +1,18 @@
+services:
+  analises-python-teste:
+    build: .
+    container_name: analises-python-teste
+    ports:
+      - "8002:8000"
+    volumes:
+      - /DKR/volumes/scripts/agente_nielsenvs2:/dados
+    environment:
+      - DADOS_DIR=/dados
+    networks:
+      - default
+      - n8n_default
+    restart: unless-stopped
+
+networks:
+  n8n_default:
+    external: true
