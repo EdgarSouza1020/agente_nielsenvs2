@@ -13,3 +13,4 @@ raspagem/debug/
 # python
 __pycache__/
 *.pyc
+.venv/

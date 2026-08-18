@@ -25,14 +25,20 @@ PASTA_SAIDA = DADOS_DIR / "saida_final"
 # e é melhor a análise falhar alto a criar uma pasta vazia e mascarar o problema.
 PASTA_SAIDA.mkdir(parents=True, exist_ok=True)
 
-CAMINHO_FATO_CATEGORIA = PASTA_FONTEDADOS / "fato_venda_nielsen_categoria.parquet"
-CAMINHO_FATO_MARCA = PASTA_FONTEDADOS / "fato_venda_nielsen_marca.parquet"
+# Dentro de PASTA_FONTEDADOS (espelho de \\bi\analytics), os parquet de fato
+# e o de dimensão agora ficam em subpastas separadas (nielsen\fato e
+# nielsen\dimensao), em vez de soltos na raiz.
+PASTA_FONTEDADOS_FATO = PASTA_FONTEDADOS / "nielsen" / "fato"
+PASTA_FONTEDADOS_DIMENSAO = PASTA_FONTEDADOS / "nielsen" / "dimensao"
+
+CAMINHO_FATO_CATEGORIA = PASTA_FONTEDADOS_FATO / "fato_venda_nielsen_categoria.parquet"
+CAMINHO_FATO_MARCA = PASTA_FONTEDADOS_FATO / "fato_venda_nielsen_marca.parquet"
 # Nível SKU (código de barras) - usado no plano de ação do PPTX (preço vs.
 # mercado, candidatos a sortimento, competitividade). CAMINHO_DIM_PRODUTO
 # tem a dimensão (Comprador/Categoria/Marca/Produto por código de barras);
 # CAMINHO_FATO_BARRA tem Venda/Price Índex/PMV/% Venda Oferta por semana e canal.
-CAMINHO_DIM_PRODUTO = PASTA_FONTEDADOS / "dim_produto_nielsen.parquet"
-CAMINHO_FATO_BARRA = PASTA_FONTEDADOS / "fato_venda_nielsen_barra.parquet"
+CAMINHO_DIM_PRODUTO = PASTA_FONTEDADOS_DIMENSAO / "dim_produto_nielsen.parquet"
+CAMINHO_FATO_BARRA = PASTA_FONTEDADOS_FATO / "fato_venda_nielsen_barra.parquet"
 CAMINHO_SAIDA_FINAL = PASTA_SAIDA / "arquivo_final_n8n.xlsx"
 
 # NOVO: onde fica salvo o "fingerprint" (impressão digital) do último
