@@ -58,16 +58,42 @@ def extrair_semana(texto_periodo):
     return texto_periodo.strip()
 
 
+def _achar_campo_visivel(navegador, seletores, timeout=30):
+    fim = time.time() + timeout
+    while time.time() < fim:
+        for by, sel in seletores:
+            for el in navegador.find_elements(by, sel):
+                if el.is_displayed():
+                    return el
+        time.sleep(0.5)
+    salvar_evidencias_debug(navegador, "login_campo_nao_encontrado")
+    raise RuntimeError(
+        f"Campo de login não encontrado (seletores testados: {seletores}). "
+        "Veja debug/erro_login_campo_nao_encontrado.png (pode ser MFA ou mudança na página)."
+    )
+
+
 def fazer_login(navegador, url_primeiro_relatorio):
     navegador.get(url_primeiro_relatorio)
 
-    wait = WebDriverWait(navegador, 20)
-
-    campo_usuario = wait.until(EC.presence_of_element_located((By.ID, "input27")))
+    # A Nielsen trocou a página de login (campos agora são id="username" /
+    # id="password"). Mantemos os IDs antigos como fallback.
+    campo_usuario = _achar_campo_visivel(navegador, [
+        (By.ID, "username"),
+        (By.ID, "input27"),
+        (By.NAME, "identifier"),
+        (By.CSS_SELECTOR, "input[type='text']"),
+        (By.CSS_SELECTOR, "input[type='email']"),
+    ])
     campo_usuario.send_keys(USUARIO)
     campo_usuario.send_keys(Keys.RETURN)
 
-    campo_senha = wait.until(EC.presence_of_element_located((By.ID, "input52")))
+    campo_senha = _achar_campo_visivel(navegador, [
+        (By.ID, "password"),
+        (By.ID, "input52"),
+        (By.NAME, "credentials.passcode"),
+        (By.CSS_SELECTOR, "input[type='password']"),
+    ])
     campo_senha.send_keys(SENHA)
     campo_senha.send_keys(Keys.RETURN)
 
@@ -188,8 +214,13 @@ def main():
         "safebrowsing.enabled": True,
     })
 
-    servico = Service(ChromeDriverManager().install())
-    navegador = webdriver.Chrome(service=servico, options=options)
+    try:
+        # Selenium Manager (embutido no selenium) acha/baixa o driver certo
+        navegador = webdriver.Chrome(options=options)
+    except Exception as e:
+        print(f"[aviso] Selenium Manager falhou ({type(e).__name__}); usando webdriver_manager.")
+        servico = Service(ChromeDriverManager().install())
+        navegador = webdriver.Chrome(service=servico, options=options)
 
     # NOVO: guarda a semana do primeiro relatório baixado com sucesso
     semana_atual = None
